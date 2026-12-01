@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agent-delivery": {
+      "command": "node",
+      "args": [
+        "/path/to/agent-delivery-kit/mcp/agent-delivery-mcp.mjs"
+      ]
+    }
+  }
+}

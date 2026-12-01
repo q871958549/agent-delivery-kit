@@ -1,7 +1,7 @@
 ﻿#Requires -Version 7.0
 # 所有提交/分支/删除仅在 _scratch 下新建的隔离 Git 仓库发生。
 [CmdletBinding()]
-param([string]$ScratchRoot = 'C:/AcmeDev/_scratch/20261027-branch-governance')
+param([string]$ScratchRoot = $(if ($env:WORKTREE_GOVERNANCE_SCRATCH_ROOT) { $env:WORKTREE_GOVERNANCE_SCRATCH_ROOT } else { Join-Path ([IO.Path]::GetTempPath()) 'worktree-governance-test' }))
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'worktree-governance/WorktreeGovernance.psm1') -Force -DisableNameChecking

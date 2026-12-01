@@ -1,0 +1,26 @@
+name: PR Merge Train Refinery
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  refinery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run speculative merge train (dry-run by default)
+        env:
+          GITEA_URL: ${{ vars.GITEA_URL || 'https://git.example.com' }}
+          GITEA_REPO: ${{ github.repository }}
+          GITEA_REQUIRED_CONTEXT: 'ci / required-checks'
+          EF_MIGRATION_ROOT: 'src/App.EntityFrameworkCore/Migrations'
+          GITEA_TOKEN: ${{ secrets.REFINERY_TOKEN }}
+        run: |
+          node packages/gitea-refinery-kit/src/ci/han-linux-refinery.mjs --base main

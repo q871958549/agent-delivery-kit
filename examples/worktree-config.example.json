@@ -1,0 +1,13 @@
+{
+  "Repository": "C:/Projects/my-app",
+  "WorktreeHome": "C:/Projects/.worktrees",
+  "StateRoot": "C:/Projects/.worktree-state",
+  "ReportRoot": "C:/Projects/.worktree-reports",
+  "BaseBranch": "main",
+  "GiteaBaseUrl": "https://git.example.com",
+  "GiteaRepository": "acme/my-app",
+  "GiteaTokenFile": "C:/Users/dev/.config/gitea/token",
+  "AutoReleaseMergedPr": true,
+  "AutoReclaim": true,
+  "RemoveTimeoutSeconds": 600
+}
