@@ -1,0 +1,38 @@
+{
+  "name": "agent-delivery-kit",
+  "version": "0.1.0",
+  "description": "Zero-dependency engineering toolkit for multi-agent parallel coding & self-hosted Gitea/Forgejo delivery: PR merge train refinery, single-flight CI control-plane autopilot, and Git worktree lease + AI context-budget governor.",
+  "license": "Apache-2.0",
+  "private": true,
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q871958549/agent-delivery-kit.git"
+  },
+  "homepage": "https://github.com/q871958549/agent-delivery-kit#readme",
+  "bugs": {
+    "url": "https://github.com/q871958549/agent-delivery-kit/issues"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "test:refinery": "npm --prefix packages/gitea-refinery-kit test",
+    "test:refinery:python": "npm --prefix packages/gitea-refinery-kit run test:python",
+    "test:autopilot": "python3 -B -m unittest discover -s packages/gitea-runner-autopilot/src -p \"test_*.py\" -v",
+    "test:governor": "npm --prefix packages/agent-worktree-governor test",
+    "test:governor:worktree": "npm --prefix packages/agent-worktree-governor run test:worktree"
+  },
+  "keywords": [
+    "monorepo",
+    "ai-coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "gitea",
+    "forgejo",
+    "merge-queue",
+    "git-worktree",
+    "zero-dependencies"
+  ]
+}

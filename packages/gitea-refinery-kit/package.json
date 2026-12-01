@@ -1,0 +1,33 @@
+{
+  "name": "gitea-refinery-kit",
+  "version": "0.1.0",
+  "description": "Zero-dependency Gitea / Forgejo PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "gitea-pr": "src/gitea-pr.mjs",
+    "gitea-pr-ci-status": "src/ci/pr-ci-status.mjs",
+    "gitea-batch-merge-train": "src/ci/batch-merge-train.mjs",
+    "gitea-refinery": "src/ci/han-linux-refinery.mjs",
+    "classify-ef-migrations": "src/ci/classify-ef-migrations.mjs",
+    "classify-infra-surface": "src/ci/classify-infra-surface.mjs",
+    "pre-ack-ticket": "src/ci/pre-ack-ticket.mjs"
+  },
+  "scripts": {
+    "test": "node --test src/*.test.mjs src/ci/*.test.mjs",
+    "test:python": "python3 -B -m unittest discover -s python -p \"test_*.py\" -v"
+  },
+  "keywords": [
+    "gitea",
+    "forgejo",
+    "merge-queue",
+    "merge-train",
+    "ci-cd",
+    "ef-core",
+    "devsecops",
+    "zero-dependencies"
+  ]
+}

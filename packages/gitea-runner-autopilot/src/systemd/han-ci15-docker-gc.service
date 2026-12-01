@@ -1,0 +1,9 @@
+[Unit]
+Description=Han CI15 Low-Peak Docker & BuildKit GC
+After=docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/opt/han-gitea/scripts/han-ci15-docker-gc.sh
+TimeoutStartSec=900

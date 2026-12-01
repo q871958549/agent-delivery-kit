@@ -1,0 +1,10 @@
+[Unit]
+Description=Han CI15 Daily Low-Peak Docker & BuildKit GC Timer (04:30 CST)
+
+[Timer]
+OnCalendar=*-*-* 20:30:00 UTC
+Persistent=true
+AccuracySec=1m
+
+[Install]
+WantedBy=timers.target

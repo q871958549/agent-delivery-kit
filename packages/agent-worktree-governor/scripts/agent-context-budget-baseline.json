@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "description": "自动加载指令与规则体积棘轮基线（UTF-8 去 CR 字节数）。只允许单调收紧，禁止调高或新增超标项。",
+  "caps": {
+    "root": 18432,
+    "layer": 12288,
+    "domain": 9216,
+    "rule": 8192
+  },
+  "rulePool": {
+    "maxFiles": 24,
+    "maxTotalBytes": 98304,
+    "warnRatio": 0.8,
+    "criticalRatio": 0.95
+  },
+  "totalBudget": {
+    "maxTotalBytes": 256000,
+    "warnRatio": 0.9
+  },
+  "grandfathered": {}
+}

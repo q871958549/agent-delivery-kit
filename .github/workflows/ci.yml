@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  refinery-kit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/gitea-refinery-kit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run Refinery Node.js tests
+        run: npm test
+      - name: Run Refinery Python GC tests
+        run: npm run test:python
+
+  runner-autopilot:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/gitea-runner-autopilot
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run Autopilot Python unit tests
+        run: python3 -B -m unittest discover -s src -p "test_*.py" -v
+      - name: Check bash syntax
+        run: |
+          for f in src/*.sh; do
+            bash -n "$f"
+          done
+
+  governor-node:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/agent-worktree-governor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run Governor ratchet & pre-push admission tests
+        run: npm test
+
+  governor-pwsh:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: packages/agent-worktree-governor
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run Governor PowerShell worktree contract tests
+        run: npm run test:worktree

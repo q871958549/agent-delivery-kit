@@ -1,0 +1,29 @@
+{
+  "name": "agent-worktree-governor",
+  "version": "0.1.0",
+  "description": "Zero-dependency Git worktree lease lifecycle governor, fail-closed pre-push admission hook, and AI coding agent context-budget & repo-hygiene ratchets for multi-session workflows (Claude Code, Codex, Cursor, Antigravity).",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "bin": {
+    "agent-context-budget": "scripts/check-agent-context-budget.mjs",
+    "repo-hygiene-ratchet": "scripts/check-repo-hygiene-ratchet.mjs",
+    "worktree-pre-push": "scripts/worktree-governance/pre-push.cjs"
+  },
+  "scripts": {
+    "test": "node --test scripts/check-agent-context-budget.test.mjs scripts/check-repo-hygiene-ratchet.test.mjs && node scripts/worktree-governance/test-admission.cjs",
+    "test:worktree": "pwsh -NoProfile -NonInteractive -File scripts/test-worktree-governance.ps1"
+  },
+  "keywords": [
+    "git-worktree",
+    "ai-coding-agents",
+    "claude-code",
+    "codex",
+    "cursor",
+    "context-budget",
+    "repo-hygiene",
+    "zero-dependencies"
+  ]
+}
