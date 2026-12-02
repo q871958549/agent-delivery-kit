@@ -1,7 +1,7 @@
 {
   "name": "agent-delivery-kit",
-  "version": "0.2.0",
-  "description": "Zero-dependency engineering toolkit for multi-agent parallel coding & self-hosted Gitea/Forgejo delivery: PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, and stdio MCP server.",
+  "version": "0.3.0",
+  "description": "Zero-dependency engineering toolkit for multi-agent parallel coding & self-hosted Gitea/Forgejo/GitHub delivery: multi-forge PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, and 6-tool stdio MCP server.",
   "license": "Apache-2.0",
   "private": true,
   "type": "module",
@@ -28,6 +28,8 @@
     "cursor",
     "gitea",
     "forgejo",
+    "forgejo-actions",
+    "github",
     "merge-queue",
     "git-worktree",
     "zero-dependencies"

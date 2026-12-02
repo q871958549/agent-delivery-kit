@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { PROTOCOL_VERSION, SERVER_INFO, TOOLS, handleRpcMessage } from './agent-delivery-mcp.mjs'
 
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const MCP_ENTRY = fileURLToPath(new URL('./agent-delivery-mcp.mjs', import.meta.url))
+const preAckMod = await import(
+  pathToFileURL(
+    ['./pre-ack-ticket.mjs', '../packages/gitea-refinery-kit/src/ci/pre-ack-ticket.mjs']
+      .map((rel) => path.resolve(__dirname, rel))
+      .find((abs) => existsSync(abs)),
+  ).href
+)
 
 function setupTempGitRepo() {
   const repo = mkdtempSync(path.join(tmpdir(), 'oss-mcp-repo-'))
@@ -26,17 +34,23 @@ function setupTempGitRepo() {
   execFileSync('git', ['commit', '-q', '-m', 'chore: init'], { cwd: repo })
   const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
 
+  writeFileSync(path.join(repo, 'docs', 'README.md'), '# Docs updated\n', 'utf8')
+  execFileSync('git', ['add', 'docs/README.md'], { cwd: repo })
+  execFileSync('git', ['commit', '-q', '-m', 'docs: update readme'], { cwd: repo })
+  const safeSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
+
   writeFileSync(path.join(repo, 'Dockerfile'), 'FROM node:22-alpine\nEXPOSE 8080\nCMD ["node", "app.js"]\n', 'utf8')
   execFileSync('git', ['add', 'Dockerfile'], { cwd: repo })
   execFileSync('git', ['commit', '-q', '-m', 'chore: expose port 8080'], { cwd: repo })
   const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim()
 
-  return { repo, baseSha, headSha }
+  return { repo, baseSha, safeSha, headSha }
 }
 
 test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规范', async () => {
   const initResp = await handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(initResp.result.protocolVersion, PROTOCOL_VERSION)
+  assert.equal(initResp.result.serverInfo.version, '0.3.0')
   assert.deepEqual(initResp.result.serverInfo, SERVER_INFO)
 
   const notifResp = await handleRpcMessage({ jsonrpc: '2.0', method: 'notifications/initialized' })
@@ -46,7 +60,7 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
   assert.deepEqual(pingResp.result, {})
 
   const listResp = await handleRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
-  assert.equal(listResp.result.tools.length, 4)
+  assert.equal(listResp.result.tools.length, 6)
   assert.deepEqual(
     listResp.result.tools.map((t) => t.name),
     TOOLS.map((t) => t.name),
@@ -61,8 +75,9 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
   assert.equal(unknownToolResp.error.code, -32602)
 })
 
-test('MCP 四个工具端到端执行（预算/卫生棘轮 + L0 迁移 + I2 基础设施面）', async () => {
-  const { repo, baseSha, headSha } = setupTempGitRepo()
+test('MCP 六个工具端到端执行（预算/卫生/迁移/基建/综合风险评估与 Pre-Ack 验签）', async () => {
+  const { repo, baseSha, safeSha, headSha } = setupTempGitRepo()
+  const preAckDir = mkdtempSync(path.join(tmpdir(), 'oss-mcp-preack-'))
   try {
     const callTool = async (name, args) => {
       const resp = await handleRpcMessage({
@@ -89,8 +104,60 @@ test('MCP 四个工具端到端执行（预算/卫生棘轮 + L0 迁移 + I2 基
     const infra = await callTool('classify_infra_surface', { repoRoot: repo, baseRef: baseSha, headRef: headSha })
     assert.equal(infra.level, 'I2')
     assert.equal(infra.autoDeployEligible, false)
+
+    const safeRisk = await callTool('assess_change_risk', { repoRoot: repo, baseRef: baseSha, headRef: safeSha })
+    assert.equal(safeRisk.migrationLevel, 'L0')
+    assert.equal(safeRisk.infraLevel, 'I0')
+    assert.equal(safeRisk.autoDeployEligible, true)
+    assert.equal(safeRisk.requiresManualApproval, false)
+    assert.equal(safeRisk.recommendedAction, 'auto-merge-and-deploy')
+
+    const riskyChange = await callTool('assess_change_risk', { repoRoot: repo, baseRef: baseSha, headRef: headSha })
+    assert.equal(riskyChange.migrationLevel, 'L0')
+    assert.equal(riskyChange.infraLevel, 'I2')
+    assert.equal(riskyChange.autoDeployEligible, false)
+    assert.equal(riskyChange.requiresManualApproval, true)
+    assert.equal(riskyChange.recommendedAction, 'hold-for-pre-ack-or-manual-deploy')
+
+    const hmacKeyFile = path.join(preAckDir, 'preack.key')
+    writeFileSync(hmacKeyFile, 'unit-test-hmac-secret-key\n', 'utf8')
+    const issued = preAckMod.issuePreAckTicket({
+      preAckDir,
+      sha: headSha,
+      approvedBy: 'release-captain',
+      approverFingerprint: 'ssh-ed25519-demo',
+      reason: 'Approved Dockerfile port update',
+      approvedInfraFiles: ['Dockerfile'],
+      hmacKeyFile,
+      writeAudit: false,
+    })
+
+    const verified = await callTool('verify_pre_ack_ticket', {
+      ticketPath: issued.ticketPath,
+      expectedSha: headSha,
+      requiredInfraFiles: ['Dockerfile'],
+      hmacKeyFile,
+      requireSignature: true,
+    })
+    assert.equal(verified.valid, true)
+    assert.equal(verified.signatureVerified, true)
+    assert.equal(verified.statusReason, 'approved')
+
+    const tampered = JSON.parse(readFileSync(issued.ticketPath, 'utf8'))
+    tampered.reason = 'Tampered reason'
+    const tamperedPath = path.join(preAckDir, 'tampered.json')
+    writeFileSync(tamperedPath, JSON.stringify(tampered, null, 2), 'utf8')
+    const failVerify = await callTool('verify_pre_ack_ticket', {
+      ticketPath: tamperedPath,
+      expectedSha: headSha,
+      hmacKeyFile,
+      requireSignature: true,
+    })
+    assert.equal(failVerify.valid, false)
+    assert.equal(failVerify.statusReason, 'payload-hash-mismatch')
   } finally {
     rmSync(repo, { recursive: true, force: true })
+    rmSync(preAckDir, { recursive: true, force: true })
   }
 })
 
@@ -108,6 +175,6 @@ test('Stdio 子进程往返执行 initialize + tools/list + ping', () => {
   assert.equal(lines.length, 3)
   assert.equal(lines[0].id, 1)
   assert.equal(lines[1].id, 2)
-  assert.equal(lines[1].result.tools.length, 4)
+  assert.equal(lines[1].result.tools.length, 6)
   assert.deepEqual(lines[2].result, {})
 })

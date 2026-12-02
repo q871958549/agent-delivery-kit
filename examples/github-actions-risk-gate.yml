@@ -1,0 +1,35 @@
+name: PR Change Risk & Context Budget Gate
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  risk-gate:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Classify EF Core migrations & infrastructure surface
+        run: |
+          node packages/gitea-refinery-kit/src/ci/classify-ef-migrations.mjs \
+            --base origin/${{ github.base_ref }} --head ${{ github.sha }} --json
+          node packages/gitea-refinery-kit/src/ci/classify-infra-surface.mjs \
+            --base origin/${{ github.base_ref }} --head ${{ github.sha }} --json
+      - name: Inspect PR check runs via Multi-Forge adapter
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node packages/gitea-refinery-kit/src/ci/forge-adapter.mjs check-pr \
+            --forge github \
+            --repo "${{ github.repository }}" \
+            --pr "${{ github.event.pull_request.number }}" \
+            --json

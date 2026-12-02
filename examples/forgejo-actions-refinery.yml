@@ -1,0 +1,35 @@
+name: Forgejo PR Checks & Merge Train
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+jobs:
+  forgejo-refinery:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Inspect open PRs via Multi-Forge adapter
+        env:
+          FORGEJO_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          node packages/gitea-refinery-kit/src/ci/forge-adapter.mjs list-prs \
+            --forge forgejo \
+            --base-url "${{ vars.FORGEJO_URL || 'https://forgejo.example.com' }}" \
+            --repo "${{ github.repository }}" \
+            --base main \
+            --json
+      - name: Run speculative merge train (dry-run by default)
+        env:
+          GITEA_URL: ${{ vars.FORGEJO_URL || 'https://forgejo.example.com' }}
+          GITEA_REPO: ${{ github.repository }}
+          GITEA_REQUIRED_CONTEXT: 'ci / required-checks'
+          GITEA_TOKEN: ${{ secrets.FORGEJO_TOKEN }}
+        run: |
+          node packages/gitea-refinery-kit/src/ci/han-linux-refinery.mjs --base main

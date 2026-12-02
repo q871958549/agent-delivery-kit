@@ -1,0 +1,22 @@
+# Changelog
+
+All notable releases of **agent-delivery-kit** are documented in this file.
+
+## [0.3.0] - 2026-12-02
+
+### Added
+- **Multi-Forge Adapter (`packages/gitea-refinery-kit/src/ci/forge-adapter.mjs`)**: Zero-dependency unified client and CLI (`detect`, `list-prs`, `check-pr`) supporting Gitea, Forgejo, and GitHub (including GHES `/api/v3` and combined Status + Check Runs normalization).
+- **MCP Server v0.3.0 (4 -> 6 Read-Only Tools)**: Added `assess_change_risk` (combined EF Core migration + Dockerfile/deploy surface risk assessment) and `verify_pre_ack_ticket` (HMAC-SHA256 pre-ack ticket verification without accepting plaintext keys).
+- **Onboarding & Docs**: Added `examples/github-actions-risk-gate.yml`, `examples/forgejo-actions-refinery.yml`, interactive MCP tools reference table in `README.md`, and this `CHANGELOG.md`.
+
+## [0.2.0] - 2026-12-01
+
+### Added
+- **Zero-Dependency Stdio MCP Server (`mcp/agent-delivery-mcp.mjs`)**: JSON-RPC 2.0 MCP server exposing `check_agent_context_budget`, `check_repo_hygiene`, `classify_ef_migrations`, and `classify_infra_surface`, plus root `npm run test:mcp` and CI job `mcp-server`.
+- **3-Minute Onboarding Templates (`examples/`)**: Added `claude-code-mcp.json`, `gitea-refinery.yml`, `worktree-config.example.json`, and `runner-autopilot.env.example`.
+- **Cross-Platform Temp Path & Metadata**: Parameterized scratch directory handling in `agent-worktree-governor` contract tests using `[IO.Path]::GetTempPath()`, plus repository metadata and status badges.
+
+## [0.1.0] - 2026-12-01
+
+### Added
+- Initial public Monorepo release under `Apache-2.0` unifying `packages/gitea-refinery-kit`, `packages/gitea-runner-autopilot`, and `packages/agent-worktree-governor` with a 4-job cross-platform GitHub Actions CI matrix.

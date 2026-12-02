@@ -6,6 +6,8 @@
 //   - check_repo_hygiene
 //   - classify_ef_migrations
 //   - classify_infra_surface
+//   - assess_change_risk
+//   - verify_pre_ack_ticket
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -25,7 +27,7 @@ function resolveExistingModule(candidates) {
   throw new Error(`无法定位依赖模块，已尝试: ${candidates.join(', ')}`)
 }
 
-const [efMod, infraMod, budgetMod, hygieneMod] = await Promise.all([
+const [efMod, infraMod, preAckMod, budgetMod, hygieneMod] = await Promise.all([
   import(
     resolveExistingModule([
       './classify-ef-migrations.mjs',
@@ -36,6 +38,12 @@ const [efMod, infraMod, budgetMod, hygieneMod] = await Promise.all([
     resolveExistingModule([
       './classify-infra-surface.mjs',
       '../packages/gitea-refinery-kit/src/ci/classify-infra-surface.mjs',
+    ])
+  ),
+  import(
+    resolveExistingModule([
+      './pre-ack-ticket.mjs',
+      '../packages/gitea-refinery-kit/src/ci/pre-ack-ticket.mjs',
     ])
   ),
   import(
@@ -54,7 +62,7 @@ const [efMod, infraMod, budgetMod, hygieneMod] = await Promise.all([
 
 export const SERVER_INFO = {
   name: 'agent-delivery-mcp',
-  version: '0.2.0',
+  version: '0.3.0',
 }
 
 export const PROTOCOL_VERSION = '2024-11-05'
@@ -140,6 +148,68 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'assess_change_risk',
+    description:
+      'Run combined EF Core migration and infrastructure surface classification between baseRef and headRef to determine whether unattended auto-deploy is eligible.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoRoot: {
+          type: 'string',
+          description: 'Absolute path to target Git repository root.',
+        },
+        baseRef: {
+          type: 'string',
+          description: 'Base Git ref or commit SHA (e.g. origin/main).',
+        },
+        headRef: {
+          type: 'string',
+          description: 'Head Git ref or commit SHA (defaults to HEAD).',
+        },
+      },
+      required: ['repoRoot', 'baseRef'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'verify_pre_ack_ticket',
+    description:
+      'Verify an HMAC-SHA256 pre-ack release approval ticket against target SHA and approved migration/infrastructure file lists (fail-closed, read-only).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticketPath: {
+          type: 'string',
+          description: 'Absolute or workspace-relative path to the pre-ack JSON ticket file.',
+        },
+        expectedSha: {
+          type: 'string',
+          description: 'Expected 40-char Git commit SHA bound to the approval ticket.',
+        },
+        requiredInfraFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'List of changed infrastructure files requiring pre-ack coverage.',
+        },
+        requiredMigrationFiles: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'List of changed EF Core migration files requiring pre-ack coverage.',
+        },
+        hmacKeyFile: {
+          type: 'string',
+          description: 'Path to file containing the verification HMAC key (or use HAN_PREACK_HMAC_KEY_FILE / HAN_PREACK_HMAC_KEY env vars).',
+        },
+        requireSignature: {
+          type: 'boolean',
+          description: 'Enforce schemaVersion 2 HMAC-SHA256 signature verification.',
+        },
+      },
+      required: ['ticketPath'],
+      additionalProperties: false,
+    },
+  },
 ]
 
 function requireRepoRoot(args) {
@@ -213,6 +283,54 @@ export function runTool(name, args = {}) {
     const baseSha = resolveCommitSha(absRoot, args.baseRef)
     const headSha = resolveCommitSha(absRoot, args.headRef || 'HEAD')
     return infraMod.classifyGitRangeInfra({ repoRoot: absRoot, baseSha, headSha })
+  }
+
+  if (name === 'assess_change_risk') {
+    const absRoot = requireRepoRoot(args)
+    const baseSha = resolveCommitSha(absRoot, args.baseRef)
+    const headSha = resolveCommitSha(absRoot, args.headRef || 'HEAD')
+    const migrations = efMod.classifyGitRangeMigrations({ repoRoot: absRoot, baseSha, headSha })
+    const infra = infraMod.classifyGitRangeInfra({ repoRoot: absRoot, baseSha, headSha })
+    const autoDeployEligible = Boolean(migrations?.autoDeployEligible && infra?.autoDeployEligible)
+    const blockingReasons = []
+    if (Array.isArray(migrations?.reasons) && !migrations?.autoDeployEligible) {
+      blockingReasons.push(...migrations.reasons)
+    } else if (!migrations?.autoDeployEligible) {
+      blockingReasons.push(`Migration level ${migrations?.level || 'unknown'} requires manual gate`)
+    }
+    if (Array.isArray(infra?.reasons) && !infra?.autoDeployEligible) {
+      blockingReasons.push(...infra.reasons)
+    } else if (!infra?.autoDeployEligible) {
+      blockingReasons.push(`Infra surface level ${infra?.level || 'unknown'} requires manual gate`)
+    }
+    return {
+      schemaVersion: 1,
+      baseSha,
+      headSha,
+      migrationLevel: migrations.level,
+      infraLevel: infra.level,
+      autoDeployEligible,
+      requiresManualApproval: !autoDeployEligible,
+      recommendedAction: autoDeployEligible ? 'auto-merge-and-deploy' : 'hold-for-pre-ack-or-manual-deploy',
+      blockingReasons: [...new Set(blockingReasons)],
+      migrations,
+      infra,
+    }
+  }
+
+  if (name === 'verify_pre_ack_ticket') {
+    const rawTicket = String(args?.ticketPath ?? '').trim()
+    if (!rawTicket) {
+      throw new Error('缺少必填参数 ticketPath')
+    }
+    const hmacKeyFile = String(args?.hmacKeyFile ?? '').trim()
+    return preAckMod.verifyPreAckTicket(path.resolve(rawTicket), {
+      expectedSha: String(args?.expectedSha ?? '').trim(),
+      requiredInfraFiles: Array.isArray(args?.requiredInfraFiles) ? args.requiredInfraFiles : [],
+      requiredMigrationFiles: Array.isArray(args?.requiredMigrationFiles) ? args.requiredMigrationFiles : [],
+      hmacKeyFile: hmacKeyFile ? path.resolve(hmacKeyFile) : '',
+      requireSignature: Boolean(args?.requireSignature),
+    })
   }
 
   const err = new Error(`未知工具: ${name}`)

@@ -1,13 +1,14 @@
 {
   "name": "gitea-refinery-kit",
-  "version": "0.1.0",
-  "description": "Zero-dependency Gitea / Forgejo PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC.",
+  "version": "0.2.0",
+  "description": "Zero-dependency Gitea / Forgejo / GitHub multi-forge adapter, PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC.",
   "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=20.0.0"
   },
   "bin": {
+    "forge-adapter": "src/ci/forge-adapter.mjs",
     "gitea-pr": "src/gitea-pr.mjs",
     "gitea-pr-ci-status": "src/ci/pr-ci-status.mjs",
     "gitea-batch-merge-train": "src/ci/batch-merge-train.mjs",

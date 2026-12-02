@@ -1,6 +1,6 @@
 # gitea-refinery-kit
 
-> Zero-dependency Gitea / Forgejo PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC.
+> Zero-dependency Gitea / Forgejo / GitHub multi-forge adapter, PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC.
 
 Zero third-party npm or pip dependencies. Designed for self-hosted **Gitea / Forgejo** teams that want deterministic merge queues, speculative batch trains, static migration/Dockerfile risk gates, signed pre-ack tickets, and zombie ephemeral runner GC without heavy external services.
 
@@ -10,6 +10,7 @@ Zero third-party npm or pip dependencies. Designed for self-hosted **Gitea / For
 
 | Module | Purpose | Entrypoint |
 | :--- | :--- | :--- |
+| Multi-Forge Adapter | Unified Gitea / Forgejo / GitHub client, normalized Check Runs & status CLI | `src/ci/forge-adapter.mjs` |
 | Gitea PR CLI | Dependency-free Gitea PR CRUD, status polling, overlap guard & queue CLI | `src/gitea-pr.mjs` |
 | PR CI Status | Deterministic Gitea / GitHub commit status collector & gate evaluator | `src/ci/pr-ci-status.mjs` |
 | Batch Merge Train | In-memory `git merge-tree` conflict planner & L0 speculative batch executor | `src/ci/batch-merge-train.mjs` |
@@ -40,6 +41,9 @@ node --test src/*.test.mjs src/ci/*.test.mjs
 
 # Run Python Runner GC unit suite
 python -m unittest discover -s python -p "test_*.py" -v
+
+# Check PR commit statuses & Check Runs across Gitea / Forgejo / GitHub
+node src/ci/forge-adapter.mjs check-pr --forge github --repo acme/demo-platform --pr 12 --json
 
 # Plan a speculative merge train for open Gitea PRs
 export GITEA_URL="https://git.example.com"
