@@ -50,7 +50,7 @@ function setupTempGitRepo() {
 test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规范', async () => {
   const initResp = await handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(initResp.result.protocolVersion, PROTOCOL_VERSION)
-  assert.equal(initResp.result.serverInfo.version, '0.3.0')
+  assert.equal(initResp.result.serverInfo.version, '0.5.0')
   assert.deepEqual(initResp.result.serverInfo, SERVER_INFO)
 
   const notifResp = await handleRpcMessage({ jsonrpc: '2.0', method: 'notifications/initialized' })
@@ -60,7 +60,8 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
   assert.deepEqual(pingResp.result, {})
 
   const listResp = await handleRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
-  assert.equal(listResp.result.tools.length, 6)
+  assert.equal(listResp.result.tools.length, 7)
+  assert.ok(listResp.result.tools.some((t) => t.name === 'plan_speculative_merge_train'))
   assert.deepEqual(
     listResp.result.tools.map((t) => t.name),
     TOOLS.map((t) => t.name),
@@ -161,6 +162,69 @@ test('MCP 六个工具端到端执行（预算/卫生/迁移/基建/综合风险
   }
 })
 
+test('MCP plan_speculative_merge_train 离线识别无冲突并分离冲突 PR', async () => {
+  const trainRepo = mkdtempSync(path.join(tmpdir(), 'oss-mcp-train-'))
+  try {
+    execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: trainRepo })
+    execFileSync('git', ['config', 'user.name', 'Train Test'], { cwd: trainRepo })
+    execFileSync('git', ['config', 'user.email', 'train-test@example.invalid'], { cwd: trainRepo })
+
+    writeFileSync(path.join(trainRepo, 'a.txt'), 'base line A\n', 'utf8')
+    writeFileSync(path.join(trainRepo, 'b.txt'), 'base line B\n', 'utf8')
+    execFileSync('git', ['add', '-A'], { cwd: trainRepo })
+    execFileSync('git', ['commit', '-q', '-m', 'chore: init base'], { cwd: trainRepo })
+    const baseSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: trainRepo, encoding: 'utf8' }).trim()
+
+    execFileSync('git', ['checkout', '-q', '-b', 'feat/pr1', 'main'], { cwd: trainRepo })
+    writeFileSync(path.join(trainRepo, 'a.txt'), 'pr1 changed line A\n', 'utf8')
+    execFileSync('git', ['add', 'a.txt'], { cwd: trainRepo })
+    execFileSync('git', ['commit', '-q', '-m', 'feat: pr1'], { cwd: trainRepo })
+
+    execFileSync('git', ['checkout', '-q', '-b', 'feat/pr2', 'main'], { cwd: trainRepo })
+    writeFileSync(path.join(trainRepo, 'b.txt'), 'pr2 changed line B\n', 'utf8')
+    execFileSync('git', ['add', 'b.txt'], { cwd: trainRepo })
+    execFileSync('git', ['commit', '-q', '-m', 'feat: pr2'], { cwd: trainRepo })
+
+    execFileSync('git', ['checkout', '-q', '-b', 'feat/pr3-conflict', 'main'], { cwd: trainRepo })
+    writeFileSync(path.join(trainRepo, 'a.txt'), 'pr3 conflicting change to line A\n', 'utf8')
+    execFileSync('git', ['add', 'a.txt'], { cwd: trainRepo })
+    execFileSync('git', ['commit', '-q', '-m', 'feat: pr3'], { cwd: trainRepo })
+
+    execFileSync('git', ['checkout', '-q', 'main'], { cwd: trainRepo })
+
+    const resp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'train-1',
+      method: 'tools/call',
+      params: {
+        name: 'plan_speculative_merge_train',
+        arguments: {
+          repoRoot: trainRepo,
+          baseRef: baseSha,
+          candidates: [
+            { number: 1, title: 'feat: pr1', headRef: 'feat/pr1', gateState: 'green' },
+            { number: 2, title: 'feat: pr2', headRef: 'feat/pr2', gateState: 'ready' },
+            { number: 3, title: 'feat: pr3', headRef: 'feat/pr3-conflict', gateState: 'ready' },
+          ],
+          maxBatchSize: 6,
+        },
+      },
+    })
+    assert.equal(resp.result.isError, false, resp.result.content[0].text)
+    const plan = JSON.parse(resp.result.content[0].text)
+    assert.deepEqual(
+      plan.trainBatch.map((x) => x.number),
+      [1, 2],
+    )
+    assert.equal(plan.deferred.length, 1)
+    assert.equal(plan.deferred[0].number, 3)
+    assert.equal(plan.deferred[0].reason, 'git-merge-conflict')
+    assert.deepEqual(plan.deferred[0].conflicts, ['a.txt'])
+  } finally {
+    rmSync(trainRepo, { recursive: true, force: true })
+  }
+})
+
 test('Stdio 子进程往返执行 initialize + tools/list + ping', () => {
   const input = [
     JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
@@ -175,6 +239,6 @@ test('Stdio 子进程往返执行 initialize + tools/list + ping', () => {
   assert.equal(lines.length, 3)
   assert.equal(lines[0].id, 1)
   assert.equal(lines[1].id, 2)
-  assert.equal(lines[1].result.tools.length, 6)
+  assert.equal(lines[1].result.tools.length, 7)
   assert.deepEqual(lines[2].result, {})
 })

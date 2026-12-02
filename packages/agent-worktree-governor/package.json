@@ -7,6 +7,14 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "files": [
+    "scripts/",
+    "docs/",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
   "bin": {
     "agent-context-budget": "scripts/check-agent-context-budget.mjs",
     "repo-hygiene-ratchet": "scripts/check-repo-hygiene-ratchet.mjs",
@@ -25,5 +33,14 @@
     "context-budget",
     "repo-hygiene",
     "zero-dependencies"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q871958549/agent-delivery-kit.git",
+    "directory": "packages/agent-worktree-governor"
+  },
+  "homepage": "https://github.com/q871958549/agent-delivery-kit#readme",
+  "bugs": {
+    "url": "https://github.com/q871958549/agent-delivery-kit/issues"
+  }
 }

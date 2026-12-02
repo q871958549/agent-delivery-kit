@@ -102,3 +102,20 @@ jobs:
               assert b"\r" not in data, f"CRLF found in {f}"
           print(f"Verified {len(files)} template/example files (strict LF).")
           '
+
+  cli-and-pack-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run CLI unit tests
+        run: npm run test:cli
+      - name: Run CLI doctor self-check
+        run: node bin/agent-delivery.mjs doctor --repo . --json
+      - name: Verify npm pack dry-run for root and sub-packages
+        run: |
+          npm pack --dry-run
+          npm --prefix packages/gitea-refinery-kit pack --dry-run
+          npm --prefix packages/agent-worktree-governor pack --dry-run

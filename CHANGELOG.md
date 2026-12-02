@@ -2,6 +2,14 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [0.5.0] - 2026-12-02
+
+### Added
+- **Unified Zero-Dependency CLI (`bin/agent-delivery.mjs`)**: Added `agent-delivery doctor`, `agent-delivery init --profile <mcp|github|gitea|forgejo|blue-green|all>`, and `agent-delivery risk --base <ref>` with exit code `2` for manual-approval risk gates.
+- **MCP Server v0.5.0 (6 -> 7 Read-Only Tools)**: Added `plan_speculative_merge_train` delegating to `git merge-tree` offline conflict & speculative train planning without modifying the working tree or hitting the network.
+- **npm Pack Readiness & 7th CI Job (`cli-and-pack-check`)**: Added clean `files` allowlists and repository metadata to Node packages plus automated `npm pack --dry-run` and CLI doctor verification in `.github/workflows/ci.yml`.
+- **Docker GC Runtime Base Retention (`packages/gitea-runner-autopilot` v0.2.0)**: Added sanitized `acme-api-runtime-base` tag retention to `han-ci15-docker-gc.sh`.
+
 ## [0.4.0] - 2026-12-02
 
 ### Added

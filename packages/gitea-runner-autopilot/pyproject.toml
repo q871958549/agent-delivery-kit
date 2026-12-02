@@ -1,6 +1,6 @@
 [project]
 name = "gitea-runner-autopilot"
-version = "0.1.0"
+version = "0.2.0"
 description = "Zero-dependency self-hosted Gitea / Forgejo CI control-plane autopilot: single-flight concurrency broker daemon, post-merge master branch health guard, ephemeral runner loop, and lock-safe Docker/BuildKit disk GC."
 requires-python = ">=3.11"
 license = { text = "Apache-2.0" }

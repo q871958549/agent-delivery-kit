@@ -2,22 +2,36 @@
 
 [![CI](https://github.com/q871958549/agent-delivery-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/q871958549/agent-delivery-kit/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) ![Gitea / Forgejo / GitHub Compatible](https://img.shields.io/badge/Gitea%20%2F%20Forgejo%20%2F%20GitHub-Compatible-brightgreen)
 
-> Zero-dependency engineering toolkit for multi-agent parallel coding & multi-forge Gitea/Forgejo/GitHub delivery: multi-forge PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, 6-tool stdio MCP server, and Tier 2B blue-green & Prometheus templates.
+> Zero-dependency engineering toolkit for multi-agent parallel coding & multi-forge Gitea/Forgejo/GitHub delivery: unified agent-delivery CLI (doctor/init/risk), multi-forge PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, 7-tool stdio MCP server, and Tier 2B blue-green & Prometheus templates.
 
-Zero third-party npm, pip, or PowerShell runtime dependencies. Extracted from real high-concurrency multi-AI-agent delivery workflows into **one self-contained Monorepo** with three composable sub-packages, a 6-tool **Stdio MCP Server**, and ready-to-adapt **3-minute onboarding examples**.
+Zero third-party npm, pip, or PowerShell runtime dependencies. Extracted from real high-concurrency multi-AI-agent delivery workflows into **one self-contained Monorepo** with a unified `agent-delivery` CLI, three composable sub-packages, a **7-tool Stdio MCP Server**, Tier 2B blue-green & Prometheus templates, and ready-to-adapt **3-minute onboarding examples**.
 
-零第三方运行时依赖的多 AI 并行研发与自托管 **Gitea / Forgejo / GitHub** 交付自动化工具集（**单一 Monorepo 聚合仓**），包含三大独立子包、零依赖 **6 工具 Stdio MCP Server** 以及拿来即用的 `examples/` 快速接入样板。
+零第三方运行时依赖的多 AI 并行研发与自托管 **Gitea / Forgejo / GitHub** 交付自动化工具集（**单一 Monorepo 聚合仓**），包含统一入口 CLI（`bin/agent-delivery.mjs`）、三大独立子包、零依赖 **7 工具 Stdio MCP Server**、Tier 2B 蓝绿/北极星模板与 `examples/` 快速接入样板。
 
-## Packages & MCP Server / 核心组件
+## Packages, CLI & MCP Server / 核心组件
 
 | Component | Stack | Purpose |
 | :--- | :--- | :--- |
+| [`bin/agent-delivery.mjs`](bin/agent-delivery.mjs) | `node-cli` | Unified bootstrap CLI: `doctor` (env + repo audit), `init` (MCP / Actions / blue-green scaffold), `risk` (EF + infra gate) |
 | [`packages/gitea-refinery-kit`](packages/gitea-refinery-kit/README.md) | `node-python` | Zero-dependency Gitea / Forgejo / GitHub multi-forge adapter, PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC. |
 | [`packages/gitea-runner-autopilot`](packages/gitea-runner-autopilot/README.md) | `python-shell` | Zero-dependency self-hosted Gitea / Forgejo CI control-plane autopilot: single-flight concurrency broker daemon, post-merge master branch health guard, ephemeral runner loop, and lock-safe Docker/BuildKit disk GC. |
 | [`packages/agent-worktree-governor`](packages/agent-worktree-governor/README.md) | `node-pwsh` | Zero-dependency Git worktree lease lifecycle governor, fail-closed pre-push admission hook, and AI coding agent context-budget & repo-hygiene ratchets for multi-session workflows (Claude Code, Codex, Cursor, Antigravity). |
-| [`mcp/agent-delivery-mcp.mjs`](mcp/agent-delivery-mcp.mjs) | `node-mcp` | Zero-dependency Stdio MCP Server exposing `check_agent_context_budget`, `check_repo_hygiene`, `classify_ef_migrations`, `classify_infra_surface`, `assess_change_risk`, `verify_pre_ack_ticket` |
+| [`mcp/agent-delivery-mcp.mjs`](mcp/agent-delivery-mcp.mjs) | `node-mcp` | Zero-dependency 7-tool Stdio MCP Server (context budget, repo hygiene, EF/infra risk, pre-ack verify, speculative merge train) |
 
-## MCP Tools Reference / MCP 工具速查与接入指南
+## CLI Quick Start / 统一 CLI 快速上手
+
+```bash
+# Check local Node/Git/Python/pwsh/bash prerequisites and repository governance health
+node bin/agent-delivery.mjs doctor --repo . --json
+
+# Scaffold MCP config, GitHub/Gitea/Forgejo risk gate workflows, and blue-green/Prometheus templates
+node bin/agent-delivery.mjs init --target /path/to/your-repo --profile all
+
+# Classify EF migrations (L0/L1/L2) and infra surface (I0/I1/I2); exits 2 when manual approval is required
+node bin/agent-delivery.mjs risk --repo . --base origin/main --head HEAD --json
+```
+
+## MCP Tools Reference / MCP 7 工具速查与接入指南
 
 Point Claude Code, Cursor, Codex, or Antigravity at [`mcp/agent-delivery-mcp.mjs`](mcp/agent-delivery-mcp.mjs) via stdio (`node`, zero install step):
 
@@ -40,6 +54,7 @@ Point Claude Code, Cursor, Codex, or Antigravity at [`mcp/agent-delivery-mcp.mjs
 | `classify_infra_surface` | `repoRoot`, `baseRef` | Classify Dockerfile / deploy surface changes into `I0`, `I1`, or `I2` |
 | `assess_change_risk` | `repoRoot`, `baseRef` | Combined migration + infra evaluation returning `autoDeployEligible` & `recommendedAction` |
 | `verify_pre_ack_ticket` | `ticketPath` | Constant-time fail-closed verification of HMAC-SHA256 pre-ack release approval tickets |
+| `plan_speculative_merge_train` | `repoRoot`, `baseRef`, `candidates` | Offline `git merge-tree` speculative conflict & batch merge train planner |
 
 ## Architecture / 全链路协同闭环
 

@@ -39,6 +39,12 @@ class HanCi15DockerGcTests(unittest.TestCase):
         self.assertIn("grep -E '^[0-9a-f]{64}$'", text)
         self.assertIn("pgrep -f '[h]an-release-prebuilder\\.py'", text)
         self.assertIn("docker builder prune -f --keep-storage", text)
+        for expected_repo in (
+            "'127.0.0.1:5000/acme/api-runtime-base'",
+            "'localhost:5000/acme/api-runtime-base'",
+            "'acme-api-runtime-base'",
+        ):
+            self.assertIn(expected_repo, text, f"TARGET_REPOS 缺少 runtime-base 保留仓: {expected_repo}")
 
     def test_systemd_units_schedule_and_exec(self):
         svc = GC_SERVICE.read_text(encoding="utf-8")

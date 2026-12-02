@@ -7,6 +7,14 @@
   "engines": {
     "node": ">=20.0.0"
   },
+  "files": [
+    "src/",
+    "python/",
+    "README.md",
+    "SECURITY.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
   "bin": {
     "forge-adapter": "src/ci/forge-adapter.mjs",
     "gitea-pr": "src/gitea-pr.mjs",
@@ -30,5 +38,14 @@
     "ef-core",
     "devsecops",
     "zero-dependencies"
-  ]
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q871958549/agent-delivery-kit.git",
+    "directory": "packages/gitea-refinery-kit"
+  },
+  "homepage": "https://github.com/q871958549/agent-delivery-kit#readme",
+  "bugs": {
+    "url": "https://github.com/q871958549/agent-delivery-kit/issues"
+  }
 }

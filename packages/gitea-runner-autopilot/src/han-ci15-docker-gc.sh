@@ -4,7 +4,7 @@
 # 安全不变式：
 #   1) flock 非阻塞排他锁防重入，避免与前/后台定时清理互撞；
 #   2) 绝不停止或删除运行中容器及其引用的镜像；
-#   3) 对预建/业务镜像仓库按创建时间降序各自保留最新 5 个 tag，清理更早历史 tag；
+#   3) 对预建/业务/运行时基座（runtime-base）镜像仓库按创建时间降序各自保留最新 5 个 tag，清理更早历史 tag；
 #   4) 仅清理 48h 前退出的容器与 dangling 镜像，仅清理 64 位纯十六进制匿名 dangling volumes（严禁删命名卷）；
 #   5) 仅在当前无活跃 han-release-prebuilder.py 进程时执行 BuildKit 缓存封顶裁剪（--keep-storage 40GB）。
 set -Eeuo pipefail
@@ -30,10 +30,13 @@ else
   readonly -a TARGET_REPOS=(
     '127.0.0.1:5000/acme/web'
     '127.0.0.1:5000/acme/api'
+    '127.0.0.1:5000/acme/api-runtime-base'
     'localhost:5000/acme/web'
     'localhost:5000/acme/api'
+    'localhost:5000/acme/api-runtime-base'
     'han-web'
     'han-api'
+    'acme-api-runtime-base'
     'han-dbmigrator'
     'han-caddy'
   )

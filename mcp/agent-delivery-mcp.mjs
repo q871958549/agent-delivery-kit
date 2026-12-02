@@ -8,6 +8,7 @@
 //   - classify_infra_surface
 //   - assess_change_risk
 //   - verify_pre_ack_ticket
+//   - plan_speculative_merge_train
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
@@ -27,7 +28,7 @@ function resolveExistingModule(candidates) {
   throw new Error(`无法定位依赖模块，已尝试: ${candidates.join(', ')}`)
 }
 
-const [efMod, infraMod, preAckMod, budgetMod, hygieneMod] = await Promise.all([
+const [efMod, infraMod, preAckMod, batchTrainMod, budgetMod, hygieneMod] = await Promise.all([
   import(
     resolveExistingModule([
       './classify-ef-migrations.mjs',
@@ -48,6 +49,12 @@ const [efMod, infraMod, preAckMod, budgetMod, hygieneMod] = await Promise.all([
   ),
   import(
     resolveExistingModule([
+      './batch-merge-train.mjs',
+      '../packages/gitea-refinery-kit/src/ci/batch-merge-train.mjs',
+    ])
+  ),
+  import(
+    resolveExistingModule([
       '../check-agent-context-budget.mjs',
       '../packages/agent-worktree-governor/scripts/check-agent-context-budget.mjs',
     ])
@@ -62,7 +69,7 @@ const [efMod, infraMod, preAckMod, budgetMod, hygieneMod] = await Promise.all([
 
 export const SERVER_INFO = {
   name: 'agent-delivery-mcp',
-  version: '0.3.0',
+  version: '0.5.0',
 }
 
 export const PROTOCOL_VERSION = '2024-11-05'
@@ -210,6 +217,56 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'plan_speculative_merge_train',
+    description:
+      'Plan a conflict-free speculative batch merge train offline via git merge-tree over candidate PR refs/SHAs (read-only working tree, no network fetch).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        repoRoot: {
+          type: 'string',
+          description: 'Absolute path to target Git repository root.',
+        },
+        baseRef: {
+          type: 'string',
+          description: 'Base Git ref or commit SHA (e.g. main or master).',
+        },
+        candidates: {
+          type: 'array',
+          description: 'Candidate pull requests to pack into a conflict-free merge train.',
+          items: {
+            type: 'object',
+            properties: {
+              number: { type: 'integer', description: 'Pull request number.' },
+              title: { type: 'string', description: 'Optional PR title.' },
+              headRef: { type: 'string', description: 'Branch/ref name (used if headSha omitted).' },
+              headSha: { type: 'string', description: '40-char commit SHA (optional if headRef given).' },
+              isDraft: { type: 'boolean', description: 'Whether the PR is a draft.' },
+              labels: { type: 'array', items: { type: 'string' }, description: 'PR labels.' },
+              gateState: {
+                type: 'string',
+                description: 'Gate state: ready (or green), running, stale_base, failing.',
+              },
+              staleBase: { type: 'boolean', description: 'Whether PR base branch is stale.' },
+            },
+            required: ['number'],
+            additionalProperties: false,
+          },
+        },
+        maxBatchSize: {
+          type: 'integer',
+          description: 'Maximum PRs packed into a single merge train (default 6).',
+        },
+        speculative: {
+          type: 'boolean',
+          description: 'Include speculative planning for running/stale_base candidates (default true).',
+        },
+      },
+      required: ['repoRoot', 'baseRef', 'candidates'],
+      additionalProperties: false,
+    },
+  },
 ]
 
 function requireRepoRoot(args) {
@@ -330,6 +387,46 @@ export function runTool(name, args = {}) {
       requiredMigrationFiles: Array.isArray(args?.requiredMigrationFiles) ? args.requiredMigrationFiles : [],
       hmacKeyFile: hmacKeyFile ? path.resolve(hmacKeyFile) : '',
       requireSignature: Boolean(args?.requireSignature),
+    })
+  }
+
+  if (name === 'plan_speculative_merge_train') {
+    const absRoot = requireRepoRoot(args)
+    const baseSha = resolveCommitSha(absRoot, args.baseRef)
+    if (!Array.isArray(args?.candidates)) {
+      throw new Error('缺少必填数组参数 candidates')
+    }
+    const candidates = args.candidates.map((raw, idx) => {
+      const prNumber = Number(raw?.number)
+      if (!Number.isInteger(prNumber) || prNumber <= 0) {
+        throw new Error(`candidates[${idx}].number 必须为正整数`)
+      }
+      const headSha = raw?.headSha
+        ? resolveCommitSha(absRoot, raw.headSha)
+        : resolveCommitSha(absRoot, raw?.headRef)
+      const rawGate = String(raw?.gateState ?? 'ready').trim().toLowerCase()
+      const gateState = rawGate === 'green' || !rawGate ? 'ready' : rawGate
+      return {
+        number: prNumber,
+        title: String(raw?.title || `PR #${prNumber}`),
+        headSha,
+        headRefName: String(raw?.headRef || ''),
+        isDraft: Boolean(raw?.isDraft),
+        labels: Array.isArray(raw?.labels) ? raw.labels.map(String) : [],
+        gateState,
+        staleBase: Boolean(raw?.staleBase),
+      }
+    })
+    const maxBatchSize = Number.isInteger(Number(args?.maxBatchSize)) && Number(args.maxBatchSize) > 0
+      ? Number(args.maxBatchSize)
+      : 6
+    return batchTrainMod.planMergeTrain({
+      repoRoot: absRoot,
+      baseSha,
+      candidates,
+      maxBatchSize,
+      allowFetch: false,
+      speculative: args?.speculative !== false,
     })
   }
 
