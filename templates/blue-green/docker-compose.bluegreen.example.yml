@@ -1,0 +1,44 @@
+services:
+  caddy:
+    image: caddy:2.8-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile.example:/etc/caddy/Caddyfile:ro
+      - ./active-slot.caddy:/etc/caddy/active-slot.caddy:ro
+    networks:
+      - app_internal
+
+  app-blue:
+    image: ${APP_IMAGE:-127.0.0.1:5000/acme/demo-app:latest}
+    restart: unless-stopped
+    environment:
+      APP_SLOT: blue
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health/live >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - app_internal
+
+  app-green:
+    image: ${APP_IMAGE:-127.0.0.1:5000/acme/demo-app:latest}
+    restart: unless-stopped
+    environment:
+      APP_SLOT: green
+      PORT: "8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8080/health/live >/dev/null || exit 1"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    networks:
+      - app_internal
+
+networks:
+  app_internal:
+    driver: bridge

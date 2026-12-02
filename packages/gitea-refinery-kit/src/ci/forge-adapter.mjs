@@ -328,6 +328,23 @@ export function createForgeClient({
       return requestJson('GET', `${repoPath}/pulls/${n}`)
     },
 
+    async getBranchHeadSha(branch) {
+      const cleanBranch = String(branch || '').trim()
+      if (!cleanBranch) {
+        throw new Error('分支名不能为空')
+      }
+      const res = await requestJson('GET', `${repoPath}/branches/${encodeURIComponent(cleanBranch)}`)
+      const sha = String(
+        resolvedForge === 'github' ? res?.commit?.sha || '' : res?.commit?.id || res?.commit?.sha || '',
+      )
+        .trim()
+        .toLowerCase()
+      if (!/^[a-f0-9]{40}$/.test(sha)) {
+        throw new Error(`分支 ${cleanBranch} 未返回有效 40 位提交 SHA: ${sha || '<空>'}`)
+      }
+      return sha
+    },
+
     async listPullRequestFiles(prNumber) {
       const n = Number(prNumber)
       if (!Number.isInteger(n) || n < 1) {

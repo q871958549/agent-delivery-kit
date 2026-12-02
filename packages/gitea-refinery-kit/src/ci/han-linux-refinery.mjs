@@ -31,6 +31,11 @@ import {
   planMergeTrain,
 } from './batch-merge-train.mjs'
 import { checkGitEfMigrationHistory } from './classify-ef-migrations.mjs'
+import {
+  createForgeClient,
+  detectForgeType,
+  resolveAuthToken,
+} from './forge-adapter.mjs'
 
 const SHA40_RE = /^[a-f0-9]{40}$/i
 const BLOCKED_SINGLE_LABELS = new Set(['hotfix', 'do-not-merge', 'blocked', 'hold', 'wip', 'manual-merge'])
@@ -196,6 +201,7 @@ async function evaluatePrL2MigrationGate({
   token,
   caCertPath,
   giteaRequestFn,
+  forgeClient = null,
   classifyEfMigrationFn,
 }) {
   if (hasL2ApprovedLabel(pr)) {
@@ -244,8 +250,11 @@ async function evaluatePrL2MigrationGate({
   }
 
   // 无本地完整 Git 对象时尝试只读查询 PR 文件清单（若 API 返回数组则做保守路径判定）
-  if (typeof giteaRequestFn === 'function' && pr?.number) {
-    try {
+  const readFilesList = async () => {
+    if (forgeClient && pr?.number) {
+      return forgeClient.listPullRequestFiles(pr.number)
+    }
+    if (typeof giteaRequestFn === 'function' && pr?.number) {
       const filesResp = await giteaRequestFn({
         baseUrl,
         path: `/api/v1/repos/${repo}/pulls/${pr.number}/files`,
@@ -253,19 +262,82 @@ async function evaluatePrL2MigrationGate({
         caCertPath,
       })
       if (filesResp?.status >= 200 && filesResp?.status < 300 && Array.isArray(filesResp.json)) {
-        const touched = filesResp.json
-          .map(item => String(item?.filename || item?.path || '').replace(/\\/g, '/'))
-          .filter(f => f.startsWith(MIGRATION_PATH_PREFIX) || f === VERSION_BOUNDARY_ALLOW_PATH)
-        if (touched.length > 0) {
-          return { blocked: true, reason: 'needs_human_l2_migration', summary: 'migration files changed without local git inspection' }
-        }
+        return filesResp.json
       }
-    } catch {
-      // 忽略旧桩函数不支持 /files 路由的情况
     }
+    return null
+  }
+  try {
+    const fileItems = await readFilesList()
+    if (Array.isArray(fileItems)) {
+      const touched = fileItems
+        .map(item => String(item?.filename || item?.path || '').replace(/\\/g, '/'))
+        .filter(f => f.startsWith(MIGRATION_PATH_PREFIX) || f === VERSION_BOUNDARY_ALLOW_PATH)
+      if (touched.length > 0) {
+        return { blocked: true, reason: 'needs_human_l2_migration', summary: 'migration files changed without local git inspection' }
+      }
+    }
+  } catch {
+    // 忽略旧桩函数不支持 /files 路由的情况
   }
 
   return { blocked: false, reason: 'unchecked_no_migration' }
+}
+
+export async function fetchOpenPrCandidatesFromForge({
+  forgeClient,
+  baseRefName = 'master',
+  baseSha = '',
+  requiredContext = '',
+}) {
+  const prs = await forgeClient.listOpenPullRequests({ base: baseRefName })
+  const out = []
+  for (const pr of Array.isArray(prs) ? prs : []) {
+    const headSha = String(pr?.head?.sha || '').trim().toLowerCase()
+    const prBaseSha = String(pr?.base?.sha || '').trim().toLowerCase()
+    const labels = Array.isArray(pr?.labels)
+      ? pr.labels.map(l => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+      : []
+    const staleBase = Boolean(prBaseSha && baseSha && prBaseSha !== String(baseSha).trim().toLowerCase())
+
+    let gateState = 'waiting'
+    let gateReason = 'awaiting_checks'
+    if (pr?.draft) {
+      gateState = 'draft'
+      gateReason = 'pr_is_draft'
+    } else if (pr?.mergeable === false) {
+      gateState = 'conflict'
+      gateReason = 'merge_conflict'
+    } else if (!SHA40_RE.test(headSha)) {
+      gateState = 'waiting'
+      gateReason = 'missing_head_sha'
+    } else {
+      const checks = await forgeClient.getCommitChecks(headSha, { requiredContext })
+      if (checks.requiredContextMet) {
+        gateState = 'ready'
+        gateReason = 'checks_passed'
+      } else if (checks.failedChecks.length > 0) {
+        gateState = 'failed'
+        gateReason = 'checks_failed'
+      } else {
+        gateState = 'running'
+        gateReason = 'checks_pending'
+      }
+    }
+
+    out.push({
+      number: pr.number,
+      title: pr.title || '',
+      draft: Boolean(pr.draft),
+      headRefName: pr?.head?.ref || '',
+      headSha,
+      labels,
+      gateState,
+      staleBase,
+      gateReason,
+    })
+  }
+  return out.sort((a, b) => a.number - b.number)
 }
 
 export function renderRefineryPrometheusMetrics(report) {
@@ -313,7 +385,8 @@ function atomicWriteText(filePath, content) {
 }
 
 export async function runRefineryCycle({
-  baseUrl,
+  baseUrl = '',
+  forgeType = '',
   repo,
   token,
   caCertPath = '',
@@ -338,35 +411,61 @@ export async function runRefineryCycle({
   executeL0MergeTrainFn = executeL0MergeTrain,
   mergePullRequestFn = mergePullRequest,
   classifyEfMigrationFn = null,
+  fetchImpl = globalThis.fetch,
   now = () => new Date(),
 } = {}) {
-  const validBaseUrl = validateBaseUrl(baseUrl, { allowHttpLoopback })
-  const validRepo = validateRepoSlug(repo)
+  const explicitForge = String(forgeType || '').trim().toLowerCase()
+  const resolvedForge = detectForgeType({ baseUrl, forgeType: explicitForge })
+  const useForgeAdapter = resolvedForge === 'github' || explicitForge === 'forgejo'
+  const forgeClient = useForgeAdapter
+    ? createForgeClient({
+        forgeType: resolvedForge,
+        baseUrl,
+        repo,
+        token,
+        fetchImpl,
+      })
+    : null
+  const validBaseUrl = forgeClient ? forgeClient.baseUrl : validateBaseUrl(baseUrl, { allowHttpLoopback })
+  const validRepo = forgeClient ? forgeClient.repo : validateRepoSlug(repo)
   const releaseLock = acquireLockFile(lockFile)
 
   try {
-    const branchResp = await giteaRequestFn({
-      baseUrl: validBaseUrl,
-      path: `/api/v1/repos/${validRepo}/branches/${encodeURIComponent(base)}`,
-      token,
-      caCertPath,
-    })
-    assertOk(branchResp, `读取基准分支 ${base}`, token)
-    const baseSha = String(branchResp?.json?.commit?.id || '').trim().toLowerCase()
-    if (!SHA40_RE.test(baseSha)) {
-      throw new Error(`基准分支 ${base} 缺少有效的 40 位 commit id: ${baseSha || '<空>'}`)
+    let baseSha
+    if (forgeClient) {
+      baseSha = await forgeClient.getBranchHeadSha(base)
+    } else {
+      const branchResp = await giteaRequestFn({
+        baseUrl: validBaseUrl,
+        path: `/api/v1/repos/${validRepo}/branches/${encodeURIComponent(base)}`,
+        token,
+        caCertPath,
+      })
+      assertOk(branchResp, `读取基准分支 ${base}`, token)
+      baseSha = String(branchResp?.json?.commit?.id || '').trim().toLowerCase()
+      if (!SHA40_RE.test(baseSha)) {
+        throw new Error(`基准分支 ${base} 缺少有效的 40 位 commit id: ${baseSha || '<空>'}`)
+      }
     }
 
-    const candidates = await fetchCandidatesFn({
-      baseUrl: validBaseUrl,
-      repo: validRepo,
-      token,
-      caCertPath,
-      baseRefName: base,
-      baseSha,
-      requiredContext,
-      allowHttpLoopback,
-    })
+    const candidates =
+      forgeClient && fetchCandidatesFn === fetchOpenPrCandidatesFromGitea
+        ? await fetchOpenPrCandidatesFromForge({
+            forgeClient,
+            baseRefName: base,
+            baseSha,
+            requiredContext,
+          })
+        : await fetchCandidatesFn({
+            baseUrl: validBaseUrl,
+            repo: validRepo,
+            token,
+            caCertPath,
+            baseRefName: base,
+            baseSha,
+            requiredContext,
+            allowHttpLoopback,
+          })
 
     const sortedCandidates = [...candidates].sort((a, b) => a.number - b.number)
     const { counts, readyPrs } = summarizeRefineryCandidates(sortedCandidates)
@@ -384,7 +483,7 @@ export async function runRefineryCycle({
     let failedPr = null
 
     let triedBatch = false
-    if (batchMerge && autoMergeEligibleReadyPrs.length >= minBatchSize && repoRoot) {
+    if (!forgeClient && batchMerge && autoMergeEligibleReadyPrs.length >= minBatchSize && repoRoot) {
       const objState = gitSync
         ? ensureLocalObjectsForTrain(repoRoot, base, autoMergeEligibleReadyPrs)
         : { available: tryGit(repoRoot, ['cat-file', '-e', `${baseSha}^{commit}`]).ok }
@@ -447,6 +546,7 @@ export async function runRefineryCycle({
           token,
           caCertPath,
           giteaRequestFn,
+          forgeClient,
           classifyEfMigrationFn,
         })
         if (l2Gate.blocked) {
@@ -471,15 +571,22 @@ export async function runRefineryCycle({
         wouldMergePrs = [nextPr.number]
       } else {
         try {
-          const mRes = await mergePullRequestFn({
-            baseUrl: validBaseUrl,
-            repo: validRepo,
-            prNumber: nextPr.number,
-            method,
-            deleteBranch,
-            token,
-            caCertPath,
-          })
+          const mRes =
+            forgeClient && mergePullRequestFn === mergePullRequest
+              ? await forgeClient.mergePullRequest(nextPr.number, {
+                  method,
+                  expectedHeadSha: nextPr.headSha,
+                  deleteBranch,
+                })
+              : await mergePullRequestFn({
+                  baseUrl: validBaseUrl,
+                  repo: validRepo,
+                  prNumber: nextPr.number,
+                  method,
+                  deleteBranch,
+                  token,
+                  caCertPath,
+                })
           action = 'single_merged'
           actionReason = mRes?.already_merged ? 'already_merged' : 'single_ready_fifo'
           mergedPrs = [
@@ -505,7 +612,7 @@ export async function runRefineryCycle({
     const report = {
       schemaVersion: 1,
       timestamp: now().toISOString(),
-      forge: 'gitea',
+      forge: resolvedForge,
       repo: validRepo,
       base,
       baseSha,
@@ -607,10 +714,11 @@ export async function runCli(argv = process.argv.slice(2), { env = process.env }
 核心选项：
   --once | --daemon              单轮退出（默认）或持续巡检循环
   --dry-run                      只读规划与输出，不执行任何 PR 合入写操作
-  --url / GITEA_URL              Gitea HTTPS 地址（可从 git origin 自动推导）
+  --forge <gitea|forgejo|github> Git 托管平台适配类型（默认按 URL 自动识别）
+  --url / GITEA_URL              Gitea / Forgejo / GitHub API 地址（可从 git origin 自动推导）
   --repo / GITEA_REPO            OWNER/REPO（可从 git origin 自动推导）
   --base <master>                目标合入分支（默认 master）
-  --token-file / GITEA_TOKEN_FILE  PAT 文件路径（或使用 GITEA_TOKEN）
+  --token-file / GITEA_TOKEN_FILE  PAT 文件路径（或使用 GITHUB_TOKEN / FORGEJO_TOKEN / GITEA_TOKEN）
   --repo-root <path>             本地 git 仓库目录（用于 L0 批量合并列车 tree 试拼）
   --state-file <path>            原子状态 JSON 落盘路径
   --audit-file <path>            追加式 JSONL 审计日志路径
@@ -627,9 +735,13 @@ export async function runCli(argv = process.argv.slice(2), { env = process.env }
   const originOut = !flags.url && !env.GITEA_URL ? tryGit(repoRoot, ['remote', 'get-url', 'origin']).stdout : ''
   const derived = originOut ? parseRepoFromRemoteUrl(originOut) : null
 
-  const baseUrl = flags.url || env.GITEA_URL || derived?.baseUrl || ''
-  const repo = flags.repo || env.GITEA_REPO || derived?.repo || ''
-  const token = resolveToken({ env, tokenFile: flags['token-file'] })
+  const forgeType = String(flags.forge || env.HAN_REFINERY_FORGE || env.REFINERY_FORGE || '').trim().toLowerCase()
+  const baseUrl = flags.url || env.GITEA_URL || env.FORGEJO_URL || derived?.baseUrl || (forgeType === 'github' ? 'https://api.github.com' : '')
+  const resolvedForge = detectForgeType({ baseUrl, forgeType })
+  const repo = flags.repo || env.GITEA_REPO || env.GITHUB_REPOSITORY || derived?.repo || ''
+  const token =
+    resolveAuthToken({ forgeType: resolvedForge, env, tokenFile: flags['token-file'] }) ||
+    resolveToken({ env, tokenFile: flags['token-file'] })
   const caCertPath = flags['ca-cert'] || env.GITEA_CA_CERT || ''
   const base = String(flags.base || env.HAN_REFINERY_BASE || 'master').trim()
   const requiredContext = String(
@@ -654,6 +766,7 @@ export async function runCli(argv = process.argv.slice(2), { env = process.env }
     tick += 1
     try {
       const report = await runRefineryCycle({
+        forgeType: resolvedForge,
         baseUrl,
         repo,
         token,

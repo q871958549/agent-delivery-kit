@@ -1,0 +1,7 @@
+{
+  admin 127.0.0.1:2019
+}
+
+https://app.example.com {
+  import /etc/caddy/active-slot.caddy
+}

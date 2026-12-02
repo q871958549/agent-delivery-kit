@@ -1,0 +1,32 @@
+name: GitHub PR Merge Refinery
+
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+jobs:
+  refinery:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run Multi-Forge Refinery against GitHub (dry-run by default; remove --dry-run when ready)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITEA_REQUIRED_CONTEXT: 'ci / required-checks'
+        run: |
+          node packages/gitea-refinery-kit/src/ci/han-linux-refinery.mjs \
+            --forge github \
+            --repo "${{ github.repository }}" \
+            --base main \
+            --dry-run \
+            --json

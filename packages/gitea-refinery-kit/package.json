@@ -1,6 +1,6 @@
 {
   "name": "gitea-refinery-kit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Zero-dependency Gitea / Forgejo / GitHub multi-forge adapter, PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC.",
   "license": "Apache-2.0",
   "type": "module",

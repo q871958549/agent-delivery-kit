@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/q871958549/agent-delivery-kit/actions/workflows/ci.yml/badge.svg)](https://github.com/q871958549/agent-delivery-kit/actions/workflows/ci.yml) [![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE) ![Gitea / Forgejo / GitHub Compatible](https://img.shields.io/badge/Gitea%20%2F%20Forgejo%20%2F%20GitHub-Compatible-brightgreen)
 
-> Zero-dependency engineering toolkit for multi-agent parallel coding & self-hosted Gitea/Forgejo/GitHub delivery: multi-forge PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, and 6-tool stdio MCP server.
+> Zero-dependency engineering toolkit for multi-agent parallel coding & multi-forge Gitea/Forgejo/GitHub delivery: multi-forge PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, 6-tool stdio MCP server, and Tier 2B blue-green & Prometheus templates.
 
 Zero third-party npm, pip, or PowerShell runtime dependencies. Extracted from real high-concurrency multi-AI-agent delivery workflows into **one self-contained Monorepo** with three composable sub-packages, a 6-tool **Stdio MCP Server**, and ready-to-adapt **3-minute onboarding examples**.
 
@@ -59,9 +59,18 @@ flowchart LR
 - [`examples/claude-code-mcp.json`](examples/claude-code-mcp.json): Drop-in MCP client config for Claude Code / Cursor / Codex.
 - [`examples/gitea-refinery.yml`](examples/gitea-refinery.yml): Scheduled Gitea Actions workflow for automatic batch merge trains.
 - [`examples/forgejo-actions-refinery.yml`](examples/forgejo-actions-refinery.yml): Scheduled Forgejo Actions workflow with `FORGEJO_TOKEN` / `forge-adapter` integration.
+- [`examples/github-actions-refinery.yml`](examples/github-actions-refinery.yml): Scheduled GitHub Actions refinery workflow using `han-linux-refinery.mjs --forge github`.
 - [`examples/github-actions-risk-gate.yml`](examples/github-actions-risk-gate.yml): GitHub Actions PR risk gate combining EF migration + infra classification with `forge-adapter`.
 - [`examples/worktree-config.example.json`](examples/worktree-config.example.json): Workstation worktree lease governor configuration template.
 - [`examples/runner-autopilot.env.example`](examples/runner-autopilot.env.example): Linux self-hosted CI broker, master guard & Docker GC environment template.
+
+## Tier 2B Generic Blue-Green & Prometheus Templates / 通用蓝绿发布与监控模板
+
+- [`templates/README.md`](templates/README.md): Guide for adapting the zero-downtime blue-green cutover skeleton and north-star Prometheus rules to any Docker Compose + Caddy host.
+- [`templates/blue-green/docker-compose.bluegreen.example.yml`](templates/blue-green/docker-compose.bluegreen.example.yml): Dual-slot `app-blue` / `app-green` service topology with healthchecks.
+- [`templates/blue-green/Caddyfile.example`](templates/blue-green/Caddyfile.example): Atomic upstream import (`active-slot.caddy`) with `/health/live` active probing.
+- [`templates/blue-green/cutover.sh`](templates/blue-green/cutover.sh): Safe POSIX/bash cutover skeleton (preflight, warm-up probe, atomic symlink/file switch, Caddy reload, automatic rollback on failure, `--dry-run`).
+- [`templates/monitoring/delivery-north-star.rules.yml`](templates/monitoring/delivery-north-star.rules.yml): Four north-star delivery Prometheus alert rules with 24h exporter freshness gating.
 
 ## Quick Start / 快速上手
 

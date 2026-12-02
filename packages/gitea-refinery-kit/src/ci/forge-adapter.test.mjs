@@ -123,6 +123,9 @@ test('createForgeClient 在 GitHub 与 Gitea/Forgejo 模式下构造正确 API �
     if (url.endsWith('/pulls?state=open&per_page=20&base=main')) {
       return mockJsonResponse(200, [{ number: 12, title: 'feat: sync', draft: false, head: { ref: 'f1', sha: 'a'.repeat(40) }, base: { ref: 'main' } }])
     }
+    if (url.endsWith('/branches/main')) {
+      return mockJsonResponse(200, url.includes('forgejo') ? { commit: { id: 'e'.repeat(40) } } : { commit: { sha: 'f'.repeat(40) } })
+    }
     if (url.endsWith('/commits/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/status')) {
       return mockJsonResponse(200, { statuses: [{ context: 'status-check', state: 'success' }] })
     }
@@ -149,13 +152,15 @@ test('createForgeClient 在 GitHub 与 Gitea/Forgejo 模式下构造正确 API �
   })
   const prs = await ghClient.listOpenPullRequests({ base: 'main', limit: 20 })
   assert.equal(prs.length, 1)
+  const ghMainSha = await ghClient.getBranchHeadSha('main')
+  assert.equal(ghMainSha, 'f'.repeat(40))
   const checks = await ghClient.getCommitChecks('a'.repeat(40), { requiredContext: 'ci / test' })
   assert.equal(checks.overallState, 'success')
   assert.equal(checks.requiredContextMet, true)
   const mergeRes = await ghClient.mergePullRequest(12, { method: 'squash', expectedHeadSha: 'a'.repeat(40) })
   assert.equal(mergeRes.merged, true)
   assert.equal(calls[0].headers.Authorization, 'Bearer gh-secret')
-  assert.equal(calls[3].body.merge_method, 'squash')
+  assert.equal(calls[4].body.merge_method, 'squash')
 
   const fjClient = createForgeClient({
     forgeType: 'forgejo',
@@ -164,10 +169,12 @@ test('createForgeClient 在 GitHub 与 Gitea/Forgejo 模式下构造正确 API �
     token: 'fj-secret',
     fetchImpl: fakeFetch,
   })
+  const fjMainSha = await fjClient.getBranchHeadSha('main')
+  assert.equal(fjMainSha, 'e'.repeat(40))
   await fjClient.postPullRequestComment(7, 'Ready to merge')
   await fjClient.mergePullRequest(7, { method: 'merge', expectedHeadSha: 'c'.repeat(40), deleteBranch: true })
-  assert.equal(calls[4].headers.Authorization, 'token fj-secret')
-  assert.deepEqual(calls[5].body, { Do: 'merge', head_commit_id: 'c'.repeat(40), delete_branch_after_merge: true })
+  assert.equal(calls[6].headers.Authorization, 'token fj-secret')
+  assert.deepEqual(calls[7].body, { Do: 'merge', head_commit_id: 'c'.repeat(40), delete_branch_after_merge: true })
 })
 
 test('runCli 支持 detect/check-pr 并拒收明文 --token 参数', async () => {

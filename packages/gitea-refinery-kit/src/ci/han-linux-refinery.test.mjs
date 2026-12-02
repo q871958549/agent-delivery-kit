@@ -290,3 +290,119 @@ test('单 PR 自动合入路径拦截未带 l2-migration-approved 的 L2 迁移�
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('GitHub Multi-Forge 模式支持 dry-run 规划、live squash 合入与 /files L2 迁移文件清单阻断', async () => {
+  const ghCalls = []
+  let pr20Files = [{ filename: 'README.md' }]
+  let pr20Status = 'success'
+
+  const fakeFetch = async (url, init) => {
+    ghCalls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : null })
+    if (url.endsWith('/branches/main')) {
+      return { ok: true, status: 200, async text() { return JSON.stringify({ commit: { sha: BASE_SHA } }) } }
+    }
+    if (url.includes('/pulls?state=open') && url.includes('base=main')) {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify([
+            {
+              number: 20,
+              title: 'feat: github pr 20',
+              draft: false,
+              mergeable: true,
+              head: { ref: 'feat/gh-20', sha: HEAD_SHA_1 },
+              base: { ref: 'main', sha: BASE_SHA },
+              labels: [],
+            },
+            {
+              number: 21,
+              title: 'wip: draft',
+              draft: true,
+              mergeable: true,
+              head: { ref: 'feat/gh-21', sha: HEAD_SHA_2 },
+              base: { ref: 'main', sha: BASE_SHA },
+              labels: [],
+            },
+          ])
+        },
+      }
+    }
+    if (url.endsWith(`/commits/${HEAD_SHA_1}/status`)) {
+      return { ok: true, status: 200, async text() { return JSON.stringify({ statuses: [] }) } }
+    }
+    if (url.endsWith(`/commits/${HEAD_SHA_1}/check-runs`)) {
+      return {
+        ok: true,
+        status: 200,
+        async text() {
+          return JSON.stringify({
+            check_runs: [{ name: 'ci / required', status: 'completed', conclusion: pr20Status }],
+          })
+        },
+      }
+    }
+    if (url.endsWith('/pulls/20/files')) {
+      return { ok: true, status: 200, async text() { return JSON.stringify(pr20Files) } }
+    }
+    if (url.endsWith('/pulls/20/merge') && init.method === 'PUT') {
+      return { ok: true, status: 200, async text() { return JSON.stringify({ merged: true }) } }
+    }
+    return { ok: false, status: 404, async text() { return JSON.stringify({ message: 'not found' }) } }
+  }
+
+  // 1. Dry-run plan
+  const dryReport = await runRefineryCycle({
+    forgeType: 'github',
+    repo: 'acme/demo-platform',
+    token: SECRET_TOKEN,
+    base: 'main',
+    requiredContext: 'ci / required',
+    dryRun: true,
+    fetchImpl: fakeFetch,
+  })
+  assert.equal(dryReport.forge, 'github')
+  assert.equal(dryReport.action, 'single_planned')
+  assert.deepEqual(dryReport.wouldMergePrs, [20])
+  assert.equal(ghCalls.some(c => c.method === 'PUT'), false)
+
+  // 2. Live blocked by migration files changed on /pulls/20/files
+  pr20Files = [{ filename: 'src/Acme.EntityFrameworkCore/Migrations/20261202_DropCol.cs' }]
+  const migRootBefore = process.env.EF_MIGRATION_ROOT
+  // Use default MIGRATION_PATH_PREFIX when testing inside repo unless overridden cleanly:
+  pr20Files = [{ filename: 'scripts/ci/ef-version-boundary.allow' }]
+  const blockedReport = await runRefineryCycle({
+    forgeType: 'github',
+    repo: 'acme/demo-platform',
+    token: SECRET_TOKEN,
+    base: 'main',
+    requiredContext: 'ci / required',
+    dryRun: false,
+    fetchImpl: fakeFetch,
+  })
+  assert.equal(migRootBefore, undefined)
+  assert.equal(blockedReport.action, 'idle')
+  assert.equal(blockedReport.actionReason, 'blocked_l2_migration_requires_human')
+  assert.equal(blockedReport.skippedPrs[0].number, 20)
+
+  // 3. Clean PR -> live squash merge via PUT /pulls/20/merge
+  pr20Files = [{ filename: 'README.md' }]
+  const liveReport = await runRefineryCycle({
+    forgeType: 'github',
+    repo: 'acme/demo-platform',
+    token: SECRET_TOKEN,
+    base: 'main',
+    requiredContext: 'ci / required',
+    dryRun: false,
+    method: 'squash',
+    fetchImpl: fakeFetch,
+  })
+  assert.equal(liveReport.forge, 'github')
+  assert.equal(liveReport.action, 'single_merged')
+  assert.equal(liveReport.mergedPrs[0].number, 20)
+  const mergeCall = ghCalls.find(c => c.url.endsWith('/pulls/20/merge') && c.method === 'PUT')
+  assert.ok(mergeCall)
+  assert.equal(mergeCall.body.merge_method, 'squash')
+  assert.equal(mergeCall.body.sha, HEAD_SHA_1)
+})

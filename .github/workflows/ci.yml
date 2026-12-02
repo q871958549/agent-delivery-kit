@@ -77,3 +77,28 @@ jobs:
           node-version: '22'
       - name: Run MCP Server unit & stdio tests
         run: npm run test:mcp
+
+  templates-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Tier 2B blue-green & Prometheus templates (syntax, dry-run, strict LF)
+        run: |
+          bash -n templates/blue-green/cutover.sh
+          bash templates/blue-green/cutover.sh --dry-run
+          python3 -c '
+          from pathlib import Path
+          files = [
+              "templates/README.md",
+              "templates/blue-green/docker-compose.bluegreen.example.yml",
+              "templates/blue-green/Caddyfile.example",
+              "templates/blue-green/cutover.sh",
+              "templates/monitoring/delivery-north-star.rules.yml",
+              "examples/github-actions-refinery.yml",
+          ]
+          for f in files:
+              data = Path(f).read_bytes()
+              assert len(data) > 0, f"Empty file: {f}"
+              assert b"\r" not in data, f"CRLF found in {f}"
+          print(f"Verified {len(files)} template/example files (strict LF).")
+          '

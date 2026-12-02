@@ -2,6 +2,13 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [0.4.0] - 2026-12-02
+
+### Added
+- **Multi-Forge Refinery (`packages/gitea-refinery-kit/src/ci/han-linux-refinery.mjs`)**: Integrated `forge-adapter.mjs` (`forgeType` / `--forge`) so the stateless merge refinery runs seamlessly against **Gitea**, **Forgejo**, and **GitHub** (including unified Check Runs gating, `/files` L2 migration inspection, and squash/merge dispatch).
+- **Tier 2B Generic Delivery & Monitoring Templates (`templates/`)**: Added vendor-neutral zero-downtime **Caddy + Compose Blue-Green Cutover Skeleton** (`docker-compose.bluegreen.example.yml`, `Caddyfile.example`, `cutover.sh` with `--dry-run` & rollback) and **Four North-Star Prometheus Alert Rules** (`delivery-north-star.rules.yml`).
+- **GitHub Actions Refinery Example & CI**: Added `examples/github-actions-refinery.yml` and a 6th CI verification job `templates-check`.
+
 ## [0.3.0] - 2026-12-02
 
 ### Added

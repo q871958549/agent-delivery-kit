@@ -1,0 +1,47 @@
+groups:
+  - name: delivery-north-star
+    rules:
+      - alert: DeliveryPrLeadTimeP90High
+        expr: |
+          delivery_exporter_timestamp_seconds > (time() - 86400)
+          and delivery_pr_lead_time_p90_seconds > 7200
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "PR Lead Time P90 exceeded 2h budget"
+          description: "Rolling PR lead time P90 is {{ $value }}s while exporter metrics are fresh."
+
+      - alert: DeliveryCiFirstPassRateLow
+        expr: |
+          delivery_exporter_timestamp_seconds > (time() - 86400)
+          and delivery_ci_first_pass_rate < 0.85
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "CI first-pass rate dropped below 85%"
+          description: "Current CI first-pass ratio is {{ $value }}."
+
+      - alert: DeliveryDeployDowntimeP90High
+        expr: |
+          delivery_exporter_timestamp_seconds > (time() - 86400)
+          and delivery_deploy_downtime_p90_seconds > 180
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Deploy cutover downtime P90 exceeded 3m"
+          description: "Deploy unavailability P90 is {{ $value }}s; verify blue-green health probes."
+
+      - alert: DeliveryRefineryReadyBacklog
+        expr: |
+          delivery_exporter_timestamp_seconds > (time() - 86400)
+          and delivery_refinery_ready_prs > 3
+          and delivery_refinery_merged_prs_last_cycle == 0
+        for: 20m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Ready PR queue stalled in refinery"
+          description: "There are {{ $value }} ready PRs waiting with zero merges in the latest cycle."
