@@ -13,7 +13,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadKitConfig } = require('./lib/config-loader.cjs');
+const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
 
 const READONLY_OR_LIGHT_TYPES = new Set([
   'research',
@@ -71,6 +71,7 @@ function evaluateSubagentModelGuard(event, options = {}) {
     }
 
     const cfg = loadKitConfig(options);
+    if (isHookDisabled(cfg, 'pre-subagent-model-guard')) return { decision: 'allow' };
     const typeName =
       stripOuterQuotes(args.TypeName !== undefined ? args.TypeName : args.typeName || 'self').toLowerCase() || 'self';
     const rawModel = args.Model !== undefined ? args.Model : args.model;

@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { DEFAULT_CONFIG, expandHome, loadKitConfig } = require('../lib/config-loader.cjs');
+const { DEFAULT_CONFIG, expandHome, isHookDisabled, loadKitConfig } = require('../lib/config-loader.cjs');
 
 test('expandHome resolves ~/ and bare ~ safely', () => {
   const home = os.homedir();
@@ -60,4 +60,30 @@ test('loadKitConfig merges user overrides and expands home paths', () => {
   assert.deepEqual(loaded.secretGuard.extraPatterns, ['private-corp-secrets.json']);
   assert.equal(loaded.contextThresholds.offloadTokens, 180000);
   assert.equal(loaded.contextThresholds.stepDepthInterval, 400);
+  assert.deepEqual(loaded.disabledHooks, []);
+  assert.deepEqual(loaded.commandSlimming, { enabled: false, maxLines: 80, maxBytes: 6144 });
+});
+
+test('disabledHooks normalization, isHookDisabled, and commandSlimming overrides work cleanly', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cfg-hooks-'));
+  const cfgPath = path.join(dir, 'local.env.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      disabledHooks: [' Habit-Coach:Context-Guard ', 'pre-command-bloat-guard', 'PRE-COMMAND-BLOAT-GUARD', ''],
+      commandSlimming: {
+        enabled: true,
+        maxLines: 50,
+        maxBytes: 4096,
+      },
+    }),
+    'utf8'
+  );
+
+  const loaded = loadKitConfig({ configPath: cfgPath });
+  assert.deepEqual(loaded.disabledHooks, ['habit-coach:context-guard', 'pre-command-bloat-guard']);
+  assert.equal(isHookDisabled(loaded, 'HABIT-COACH:CONTEXT-GUARD'), true);
+  assert.equal(isHookDisabled(loaded, 'pre-command-bloat-guard'), true);
+  assert.equal(isHookDisabled(loaded, 'habit-coach'), false);
+  assert.deepEqual(loaded.commandSlimming, { enabled: true, maxLines: 50, maxBytes: 4096 });
 });

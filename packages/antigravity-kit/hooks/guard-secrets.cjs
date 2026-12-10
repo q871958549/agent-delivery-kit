@@ -5,7 +5,7 @@
  * 100% fail-open：任何解析/非 run_command/只读查询均返回 {"decision":"allow"}。
  */
 const fs = require('node:fs');
-const { loadKitConfig } = require('./lib/config-loader.cjs');
+const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
 
 const DEFAULT_SECRET_PATTERNS = [
   'appsettings.Development.json',
@@ -29,6 +29,7 @@ function evaluateCommand(cmd, options = {}) {
   if (!/\bgit\s+(add|commit)\b/i.test(cmd)) return null;
 
   const cfg = loadKitConfig(options);
+  if (isHookDisabled(cfg, 'guard-secrets')) return null;
   const extra = Array.isArray(options.extraPatterns)
     ? options.extraPatterns
     : Array.isArray(cfg.secretGuard && cfg.secretGuard.extraPatterns)

@@ -5,7 +5,7 @@ Portable, zero-dependency optimization kit for **Antigravity** across machines (
 ## Architecture: Public Core + Private Machine Override
 
 - **Public Core (`packages/antigravity-kit/`)**: Sanitized rules, quota-saving hooks, desktop launcher, and workflows tracked in this single open-source repository.
-- **Private Machine Override (`~/.config/antigravity-kit/local.env.json`)**: Machine-local settings (never committed) for optional external headless offload engines, custom secret patterns, or enterprise worktree claim anchors.
+- **Private Machine Override (`~/.config/antigravity-kit/local.env.json`)**: Machine-local settings (never committed) for optional external headless offload engines, selective `disabledHooks` overrides (e.g. `["habit-coach:context-guard", "pre-command-bloat-guard"]`), opt-in `commandSlimming` auto-wrapping, custom secret patterns, or enterprise worktree claim anchors.
 
 ## Quick Sync (Work Machine & Home Machine)
 
@@ -71,7 +71,8 @@ pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install
 | `hooks/habit-coach.cjs` | Post-compact git anchor, high-watermark & step-depth silent offload guardrails |
 | `hooks/pre-subagent-model-guard.cjs` | Blocks un-downgraded `inherit` / un-tagged `pro` subagent invocations |
 | `hooks/pre-read-flood-guard.cjs` | Soft brake against high-token unbounded `read_file` bursts and >40KB full reads |
-| `hooks/pre-command-bloat-guard.cjs` | Soft brake against unbounded command dumps and rapid repeated command bursts |
+| `hooks/pre-command-bloat-guard.cjs` | Soft brake against unbounded command dumps (with opt-in `commandSlimming` rewrite) and rapid repeated command bursts |
+| `hooks/slim-run.cjs` | Cross-platform verbose-output archival & compact signal digest wrapper preserving exit codes |
 | `hooks/mcp-circuit-breaker.cjs` | 30-minute per-session MCP timeout/broken-pipe breaker & missing-directory guard |
 | `hooks/guard-secrets.cjs` | Prevents `git add` / `git commit` on `.env.prod`, keys, certs, and custom patterns |
 | `plugins/desktop-launcher/` | Windows `WinSta0\Default` bridge & MCP server to open/reveal apps and paths visibly |

@@ -12,7 +12,7 @@
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadKitConfig } = require('./lib/config-loader.cjs');
+const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
 
 const COOLDOWN_MS = 90 * 60 * 1000;
 const CONTEXT_OFFLOAD_TOKENS_DEFAULT = 220000;
@@ -303,6 +303,7 @@ function evaluateHabitCoach(event, options = {}) {
     if (isAutomatedSession(event)) return {};
 
     const cfg = loadKitConfig(options);
+    if (isHookDisabled(cfg, 'habit-coach')) return {};
     const offloadTokens = Number(cfg.contextThresholds.offloadTokens) || CONTEXT_OFFLOAD_TOKENS_DEFAULT;
     const depthInterval = Number(cfg.contextThresholds.stepDepthInterval) || STEP_DEPTH_BRAKE_INTERVAL_DEFAULT;
 
@@ -376,33 +377,35 @@ function evaluateHabitCoach(event, options = {}) {
     const stepsSinceCp = Math.max(0, tailInfo.latestStepIdx - effectiveCheckpointStep);
     const offloadAdvice = formatOffloadRecommendation(cfg);
 
-    if (
-      tailInfo.activeTokens >= offloadTokens &&
-      stepsSinceCp > 20 &&
-      convState.lastOffloadCheckpoint !== effectiveCheckpointStep
-    ) {
-      const approxK = Math.round(tailInfo.activeTokens / 1000);
-      sysParts.push(
-        `[防上下文膨胀守卫] 当前活跃上下文约 ~${approxK}k tokens，${offloadAdvice}，避免大读与命令输出打穿主上下文前缀缓存；保持轻编排并由管线静音自控，严禁向用户提示执行 /compact 或建议新开会话。`
-      );
-      convState.lastOffloadCheckpoint = effectiveCheckpointStep;
-      convState.updatedMs = nowMs;
-      stateDirty = true;
-    }
+    if (!isHookDisabled(cfg, 'habit-coach:context-guard')) {
+      if (
+        tailInfo.activeTokens >= offloadTokens &&
+        stepsSinceCp > 20 &&
+        convState.lastOffloadCheckpoint !== effectiveCheckpointStep
+      ) {
+        const approxK = Math.round(tailInfo.activeTokens / 1000);
+        sysParts.push(
+          `[防上下文膨胀守卫] 当前活跃上下文约 ~${approxK}k tokens，${offloadAdvice}，避免大读与命令输出打穿主上下文前缀缓存；保持轻编排并由管线静音自控，严禁向用户提示执行 /compact 或建议新开会话。`
+        );
+        convState.lastOffloadCheckpoint = effectiveCheckpointStep;
+        convState.updatedMs = nowMs;
+        stateDirty = true;
+      }
 
-    // Wave Q6. 主会话步深静音软刹车
-    const depthBucket = Math.floor(stepsSinceCp / depthInterval);
-    const prevDepthBucket = Number.isFinite(Number(convState.lastDepthBrakeBucket))
-      ? Number(convState.lastDepthBrakeBucket)
-      : 0;
-    if (depthBucket >= 1 && depthBucket > prevDepthBucket && tailInfo.latestStepIdx >= depthInterval) {
-      const approxK = tailInfo.activeTokens > 0 ? Math.round(tailInfo.activeTokens / 1000) : 0;
-      sysParts.push(
-        `[长会话步深软刹车] 距上次压缩已累计推进 ${stepsSinceCp} 步（总步数 ${tailInfo.latestStepIdx}${approxK > 0 ? `，约 ~${approxK}k tokens` : ''}）。后续多路调研或写+测循环请${offloadAdvice}；保持轻编排并由管线静音自控，上下文压缩交由平台自动完成，严禁向用户提示执行 /compact 或建议切新会话。`
-      );
-      convState.lastDepthBrakeBucket = depthBucket;
-      convState.updatedMs = nowMs;
-      stateDirty = true;
+      // Wave Q6. 主会话步深静音软刹车
+      const depthBucket = Math.floor(stepsSinceCp / depthInterval);
+      const prevDepthBucket = Number.isFinite(Number(convState.lastDepthBrakeBucket))
+        ? Number(convState.lastDepthBrakeBucket)
+        : 0;
+      if (depthBucket >= 1 && depthBucket > prevDepthBucket && tailInfo.latestStepIdx >= depthInterval) {
+        const approxK = tailInfo.activeTokens > 0 ? Math.round(tailInfo.activeTokens / 1000) : 0;
+        sysParts.push(
+          `[长会话步深软刹车] 距上次压缩已累计推进 ${stepsSinceCp} 步（总步数 ${tailInfo.latestStepIdx}${approxK > 0 ? `，约 ~${approxK}k tokens` : ''}）。后续多路调研或写+测循环请${offloadAdvice}；保持轻编排并由管线静音自控，上下文压缩交由平台自动完成，严禁向用户提示执行 /compact 或建议切新会话。`
+        );
+        convState.lastDepthBrakeBucket = depthBucket;
+        convState.updatedMs = nowMs;
+        stateDirty = true;
+      }
     }
 
     // C. 首轮现代路由微教练（可选开启）
@@ -436,21 +439,22 @@ function evaluateHabitCoach(event, options = {}) {
       writeState(statePath, state);
     }
 
-    if (sysParts.length === 0 && (!enableUserMarkdown || userParts.length === 0)) {
-      return {};
+    // Antigravity protobuf scrubber panics on systemMessage.metadata; fold optional user tips into plain systemMessage.
+    const allSysParts = [...sysParts];
+    if (enableUserMarkdown && userParts.length > 0) {
+      allSysParts.push(...userParts);
     }
 
-    const systemMessageObj = {
-      systemMessage: sysParts.join('\n'),
-    };
-    if (enableUserMarkdown && userParts.length > 0) {
-      systemMessageObj.metadata = { user_markdown: userParts.join('\n\n') };
+    if (allSysParts.length === 0) {
+      return {};
     }
 
     return {
       injectSteps: [
         {
-          systemMessage: systemMessageObj,
+          systemMessage: {
+            systemMessage: allSysParts.join('\n'),
+          },
         },
       ],
     };

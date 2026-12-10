@@ -175,3 +175,98 @@ test('CLI stdin fail-open smoke checks pass for all hooks', () => {
     assert.ok(parsed && typeof parsed === 'object');
   }
 });
+
+test('disabledHooks bypasses all 5 PreToolUse/PostToolUse guards cleanly', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-disabled-guards-'));
+  const sp = path.join(dir, 'state.json');
+
+  assert.deepEqual(
+    evaluateSubagentModelGuard(
+      { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Prompt: 'scan' } } },
+      { telemetryFile: '', configOverride: { disabledHooks: ['pre-subagent-model-guard'] } }
+    ),
+    { decision: 'allow' }
+  );
+
+  for (let i = 0; i < 6; i++) {
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-disabled', toolCall: { name: 'read_file', args: { Path: `f${i}.ts` } } },
+        {
+          statePath: sp,
+          activeTokensOverride: 180000,
+          nowMs: 1_000_000 + i * 100,
+          configOverride: { disabledHooks: ['pre-read-flood-guard'] },
+        }
+      ),
+      { decision: 'allow' }
+    );
+  }
+
+  assert.deepEqual(
+    evaluateCommandBloatGuard(
+      { conversationId: 'cmd-disabled', toolCall: { name: 'run_command', args: { CommandLine: 'git diff' } } },
+      {
+        statePath: sp,
+        activeTokensOverride: 150000,
+        nowMs: 2_000_000,
+        configOverride: { disabledHooks: ['pre-command-bloat-guard'] },
+      }
+    ),
+    { decision: 'allow' }
+  );
+
+  const breakerState = path.join(dir, 'breaker.json');
+  assert.deepEqual(
+    evaluatePostMcpCall(
+      {
+        conversationId: 'c-disabled',
+        toolCall: { name: 'call_mcp_tool', args: { ServerName: 'demo-mcp', ToolName: 'search', Arguments: {} } },
+        error: 'mcp_deadline_exceeded',
+      },
+      { statePath: breakerState, nowMs: 1_000_000, configOverride: { disabledHooks: ['mcp-circuit-breaker'] } }
+    ),
+    {}
+  );
+  assert.equal(fs.existsSync(breakerState), false);
+  assert.deepEqual(
+    evaluatePreMcpCall(
+      {
+        conversationId: 'c-disabled',
+        toolCall: {
+          name: 'call_mcp_tool',
+          args: { ServerName: 'demo-mcp', ToolName: 'run', Arguments: { workingDirectory: '/missing/dir' } },
+        },
+      },
+      {
+        statePath: breakerState,
+        existsSync: () => false,
+        configOverride: { disabledHooks: ['mcp-circuit-breaker'] },
+      }
+    ),
+    { decision: 'allow' }
+  );
+
+  assert.equal(
+    evaluateCommand('git add .env.prod', { configOverride: { disabledHooks: ['guard-secrets'] } }),
+    null
+  );
+});
+
+test('pre-command-bloat-guard auto-wraps simple unbounded dumps when commandSlimming.enabled=true', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-slim-'));
+  const sp = path.join(dir, 'cmd-slim.json');
+  const slimRes = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-slim-1', toolCall: { name: 'run_command', args: { CommandLine: 'git log origin/main' } } },
+    {
+      statePath: sp,
+      activeTokensOverride: 120000,
+      nowMs: 1_000_000,
+      configOverride: { commandSlimming: { enabled: true, maxLines: 55, maxBytes: 4096 } },
+    }
+  );
+  assert.equal(slimRes.decision, 'allow');
+  assert.ok(slimRes.overwrite && typeof slimRes.overwrite.CommandLine === 'string');
+  assert.match(slimRes.overwrite.CommandLine, /slim-run\.cjs/);
+  assert.match(slimRes.overwrite.CommandLine, /--max-lines 55 --max-bytes 4096 -- git log origin\/main$/);
+});

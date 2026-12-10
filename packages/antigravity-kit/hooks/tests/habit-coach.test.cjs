@@ -181,3 +181,78 @@ test('自动化会话与缺失损坏文件严格 fail-open', () => {
   assert.deepEqual(tailMissing, { latestCheckpointStep: -1, latestStepIdx: 4, activeTokens: 0 });
   assert.deepEqual(evaluateHabitCoach({ isSubagent: true, lastUserInput: 'anything' }), {});
 });
+
+test('disabledHooks 支持整钩禁用与仅保留锚点而关闭 context-guard，且绝不注入 metadata', () => {
+  const dir = makeTempDir();
+  const tPath = path.join(dir, 'transcript.jsonl');
+  const sPath1 = path.join(dir, 'state1.json');
+  const sPath2 = path.join(dir, 'state2.json');
+
+  writeTranscript(tPath, [
+    { step_index: 5, type: 'CHECKPOINT', content: 'cp1' },
+    { step_index: 430, type: 'PLANNER_RESPONSE', input_tokens: 80000, cache_read_tokens: 180000 },
+  ]);
+
+  // 1) disabledHooks: ['habit-coach'] -> 完全静音
+  const fullyDisabled = evaluateHabitCoach(
+    {
+      conversationId: 'conv-disabled',
+      invocationNum: 10,
+      transcriptPath: tPath,
+      cwd: '/tmp/sample-repo',
+      lastUserInput: '继续推进',
+    },
+    {
+      statePath: sPath1,
+      nowMs: 1_000_000,
+      gitInfoRunner: () => ({ toplevel: '/tmp/sample-repo', branch: 'main', shortSha: 'abc1234', dirtyCount: 0 }),
+      configOverride: { disabledHooks: ['habit-coach'] },
+    }
+  );
+  assert.deepEqual(fullyDisabled, {});
+
+  // 2) disabledHooks: ['habit-coach:context-guard'] -> 屏蔽 240k/425步提醒，保留新 CHECKPOINT 锚点
+  fs.writeFileSync(
+    sPath2,
+    JSON.stringify({ conversations: { 'conv-anchor-only': { lastCheckpointStep: 2, updatedMs: 1000 } } }),
+    'utf8'
+  );
+  const anchorOnly = evaluateHabitCoach(
+    {
+      conversationId: 'conv-anchor-only',
+      invocationNum: 10,
+      transcriptPath: tPath,
+      cwd: '/tmp/sample-repo',
+      lastUserInput: '继续推进',
+    },
+    {
+      statePath: sPath2,
+      nowMs: 2_000_000,
+      gitInfoRunner: () => ({ toplevel: '/tmp/sample-repo', branch: 'feat/sync', shortSha: 'def5678', dirtyCount: 1 }),
+      configOverride: { disabledHooks: ['habit-coach:context-guard'] },
+    }
+  );
+  assert.equal(anchorOnly.injectSteps?.length, 1);
+  assert.equal(anchorOnly.injectSteps[0].systemMessage.metadata, undefined);
+  const anchorMsg = anchorOnly.injectSteps[0].systemMessage.systemMessage;
+  assert.match(anchorMsg, /\[压缩后原位续接锚点\]/);
+  assert.doesNotMatch(anchorMsg, /\[防上下文膨胀守卫\]/);
+  assert.doesNotMatch(anchorMsg, /\[长会话步深软刹车\]/);
+
+  // 3) invNum === 1 + enableUserMarkdown=true 也绝不写入 systemMessage.metadata
+  const tipMsg = evaluateHabitCoach(
+    {
+      conversationId: 'conv-first-turn',
+      invocationNum: 1,
+      lastUserInput: '帮我重新设计整个状态机架构方案',
+    },
+    {
+      statePath: path.join(dir, 'state3.json'),
+      nowMs: 3_000_000,
+      enableUserMarkdown: true,
+    }
+  );
+  assert.equal(tipMsg.injectSteps?.length, 1);
+  assert.equal(tipMsg.injectSteps[0].systemMessage.metadata, undefined);
+  assert.match(tipMsg.injectSteps[0].systemMessage.systemMessage, /习惯微提示/);
+});

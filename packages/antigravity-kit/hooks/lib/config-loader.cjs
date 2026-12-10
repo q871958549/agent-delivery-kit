@@ -44,6 +44,12 @@ const DEFAULT_CONFIG = Object.freeze({
   mcpCircuitBreaker: {
     cooldownMinutes: 30,
   },
+  disabledHooks: Object.freeze([]),
+  commandSlimming: Object.freeze({
+    enabled: false,
+    maxLines: 80,
+    maxBytes: 6144,
+  }),
   verifyCommandHint: '',
 });
 
@@ -112,6 +118,32 @@ function deepMergeConfig(base, override) {
         ? override.mcpCircuitBreaker
         : {}),
     },
+    disabledHooks: Array.from(
+      new Set(
+        (Array.isArray(override && override.disabledHooks) ? override.disabledHooks : base.disabledHooks)
+          .map((item) => String(item || '').trim().toLowerCase())
+          .filter(Boolean)
+      )
+    ),
+    commandSlimming: (() => {
+      const rawSlim =
+        override && override.commandSlimming && typeof override.commandSlimming === 'object'
+          ? override.commandSlimming
+          : {};
+      return {
+        enabled: Boolean(
+          Object.prototype.hasOwnProperty.call(rawSlim, 'enabled') ? rawSlim.enabled : base.commandSlimming.enabled
+        ),
+        maxLines:
+          Number.isFinite(Number(rawSlim.maxLines)) && Number(rawSlim.maxLines) > 0
+            ? Math.floor(Number(rawSlim.maxLines))
+            : base.commandSlimming.maxLines,
+        maxBytes:
+          Number.isFinite(Number(rawSlim.maxBytes)) && Number(rawSlim.maxBytes) > 0
+            ? Math.floor(Number(rawSlim.maxBytes))
+            : base.commandSlimming.maxBytes,
+      };
+    })(),
     verifyCommandHint: String(
       (override && typeof override.verifyCommandHint === 'string' && override.verifyCommandHint) ||
         base.verifyCommandHint ||
@@ -119,6 +151,13 @@ function deepMergeConfig(base, override) {
     ),
   };
   return result;
+}
+
+function isHookDisabled(cfg, hookName) {
+  const list = cfg && Array.isArray(cfg.disabledHooks) ? cfg.disabledHooks : [];
+  const target = String(hookName || '').trim().toLowerCase();
+  if (!target || list.length === 0) return false;
+  return list.some((entry) => String(entry || '').trim().toLowerCase() === target);
 }
 
 function loadKitConfig(options = {}) {
@@ -134,5 +173,6 @@ module.exports = {
   DEFAULT_CONFIG,
   expandHome,
   getDefaultConfigPath,
+  isHookDisabled,
   loadKitConfig,
 };

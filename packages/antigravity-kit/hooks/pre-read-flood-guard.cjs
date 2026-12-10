@@ -11,7 +11,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectTranscriptTail, isAutomatedSession } = require('./habit-coach.cjs');
-const { loadKitConfig } = require('./lib/config-loader.cjs');
+const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
 
 const WINDOW_MS = 120 * 1000;
 const READ_THRESHOLD = 6;
@@ -57,6 +57,7 @@ function evaluateReadFloodGuard(event, options = {}) {
     if (name !== 'read_file') return { decision: 'allow' };
 
     const cfg = loadKitConfig(options);
+    if (isHookDisabled(cfg, 'pre-read-flood-guard')) return { decision: 'allow' };
     const mediumTokens = Number(cfg.contextThresholds.readFloodMediumTokens) || 90000;
     const highTokens = Number(cfg.contextThresholds.readFloodHighTokens) || 150000;
     const hugeTokens = Number(cfg.contextThresholds.hugeFileTokens) || 100000;

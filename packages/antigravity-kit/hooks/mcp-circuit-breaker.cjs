@@ -12,7 +12,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { loadKitConfig } = require('./lib/config-loader.cjs');
+const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
 
 const DEFAULT_BREAKER_TTL_MS = 30 * 60 * 1000;
 const MAX_BREAKER_ENTRIES = 40;
@@ -92,6 +92,9 @@ function evaluatePreMcpCall(event, options = {}) {
     const meta = extractMcpCallMeta(event);
     if (!meta) return { decision: 'allow' };
 
+    const cfg = loadKitConfig(options);
+    if (isHookDisabled(cfg, 'mcp-circuit-breaker')) return { decision: 'allow' };
+
     const existsFn = typeof options.existsSync === 'function' ? options.existsSync : fs.existsSync;
     const wdList = collectWorkingDirectories(meta.toolArgs);
     for (const item of wdList) {
@@ -103,7 +106,6 @@ function evaluatePreMcpCall(event, options = {}) {
       }
     }
 
-    const cfg = loadKitConfig(options);
     const nowMs = Number.isFinite(Number(options.nowMs)) ? Number(options.nowMs) : Date.now();
     const statePath = Object.prototype.hasOwnProperty.call(options, 'statePath')
       ? options.statePath
@@ -223,10 +225,12 @@ function evaluatePostMcpCall(event, options = {}) {
     const meta = extractMcpCallMeta(event);
     if (!meta) return {};
 
+    const cfg = loadKitConfig(options);
+    if (isHookDisabled(cfg, 'mcp-circuit-breaker')) return {};
+
     const reason = detectMcpFailureReason(event);
     if (!reason) return {};
 
-    const cfg = loadKitConfig(options);
     const cooldownMin = Number(cfg.mcpCircuitBreaker && cfg.mcpCircuitBreaker.cooldownMinutes);
     const ttlMs = Number.isFinite(cooldownMin) && cooldownMin > 0 ? cooldownMin * 60 * 1000 : DEFAULT_BREAKER_TTL_MS;
 

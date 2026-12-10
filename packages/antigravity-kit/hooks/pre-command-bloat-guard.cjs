@@ -11,7 +11,10 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectTranscriptTail, isAutomatedSession } = require('./habit-coach.cjs');
-const { loadKitConfig } = require('./lib/config-loader.cjs');
+const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
+
+const SHELL_META_RE = /(?:&&|\|\||[;|><&\r\n`]|\$\()/;
+const SAFE_UNQUOTED_TOKEN_RE = /^[A-Za-z0-9_./:~=,@+-]+$/;
 
 const BURST_WINDOW_MS = 180 * 1000;
 const BURST_THRESHOLD = 8;
@@ -65,6 +68,31 @@ function isUnboundedDumpCommand(cmdLine) {
   return false;
 }
 
+function buildSlimWrappedCommand(cmdLine, cfg) {
+  const raw = String(cmdLine || '').trim();
+  if (!raw || raw.includes('slim-run.cjs')) return null;
+  if (SHELL_META_RE.test(raw)) return null;
+  const slimScript = path.join(__dirname, 'slim-run.cjs');
+  if (!fs.existsSync(slimScript)) return null;
+
+  const slimCfg = (cfg && cfg.commandSlimming) || {};
+  const maxLines =
+    Number.isFinite(Number(slimCfg.maxLines)) && Number(slimCfg.maxLines) > 0
+      ? Math.floor(Number(slimCfg.maxLines))
+      : 80;
+  const maxBytes =
+    Number.isFinite(Number(slimCfg.maxBytes)) && Number(slimCfg.maxBytes) > 0
+      ? Math.floor(Number(slimCfg.maxBytes))
+      : 6144;
+
+  const tokens = raw.split(/\s+/).filter(Boolean);
+  if (tokens.length === 0 || !tokens.every((t) => SAFE_UNQUOTED_TOKEN_RE.test(t))) {
+    return null;
+  }
+
+  return `node "${slimScript}" --max-lines ${maxLines} --max-bytes ${maxBytes} -- ${tokens.join(' ')}`;
+}
+
 function evaluateCommandBloatGuard(event, options = {}) {
   try {
     if (!event || typeof event !== 'object') return { decision: 'allow' };
@@ -75,6 +103,7 @@ function evaluateCommandBloatGuard(event, options = {}) {
     if (name !== 'run_command') return { decision: 'allow' };
 
     const cfg = loadKitConfig(options);
+    if (isHookDisabled(cfg, 'pre-command-bloat-guard')) return { decision: 'allow' };
     const dumpTokens = Number(cfg.contextThresholds.cmdDumpTokens) || 100000;
     const burstTokens = Number(cfg.contextThresholds.cmdBurstTokens) || 120000;
 
@@ -108,6 +137,22 @@ function evaluateCommandBloatGuard(event, options = {}) {
     const cooldownReady = nowMs - lastNudgeMs >= COOLDOWN_MS;
     const hitDump = activeTokens >= dumpTokens && isUnboundedDumpCommand(cmdLine);
     const hitBurst = activeTokens >= burstTokens && recentCmds.length >= BURST_THRESHOLD;
+
+    if (hitDump && cfg.commandSlimming && cfg.commandSlimming.enabled === true) {
+      const wrappedCmd = buildSlimWrappedCommand(cmdLine, cfg);
+      if (wrappedCmd) {
+        state.conversations[cid] = {
+          cmdsMs: recentCmds.slice(-20),
+          lastNudgeMs,
+          updatedMs: nowMs,
+        };
+        writeStateSafe(statePath, state);
+        return {
+          decision: 'allow',
+          overwrite: { CommandLine: wrappedCmd },
+        };
+      }
+    }
 
     if (cooldownReady && (hitDump || hitBurst)) {
       state.conversations[cid] = {
