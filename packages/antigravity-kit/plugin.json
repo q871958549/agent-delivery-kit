@@ -2,7 +2,7 @@
   "name": "antigravity-kit",
   "displayName": "Antigravity Engineering Kit",
   "description": "Portable Antigravity engineering optimization kit: communication style, quota-aware routing, silent context self-control, fail-open safety hooks, and reusable workflows.",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "author": {
     "name": "agent-delivery-kit contributors"
   },

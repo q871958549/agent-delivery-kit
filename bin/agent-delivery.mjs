@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// 零第三方依赖统一入口 CLI（agent-delivery v0.5.0）：
+// 零第三方依赖统一入口 CLI（agent-delivery v0.6.1）：
 //   agent-delivery doctor [--repo <path>] [--json]
 //   agent-delivery init   [--target <dir>] [--profile <mcp|github|gitea|forgejo|blue-green|all>] [--force] [--json]
 //   agent-delivery risk   --base <ref> [--repo <path>] [--head HEAD] [--json]
@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-export const CLI_VERSION = '0.5.0'
+export const CLI_VERSION = '0.6.1'
 export const VALID_PROFILES = Object.freeze(['mcp', 'github', 'gitea', 'forgejo', 'blue-green', 'all'])
 
 function resolveExistingModule(candidates) {

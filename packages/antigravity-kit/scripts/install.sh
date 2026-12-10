@@ -9,6 +9,8 @@ CONFIG_ONLY="0"
 DRY_RUN="0"
 CHECK_ONLY="0"
 FORCE="0"
+UPDATE="0"
+SKIP_PULL="0"
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -47,6 +49,14 @@ while [ "$#" -gt 0 ]; do
       FORCE="1"
       shift
       ;;
+    --update)
+      UPDATE="1"
+      shift
+      ;;
+    --skip-pull)
+      SKIP_PULL="1"
+      shift
+      ;;
     -h|--help)
       cat <<'EOF'
 Usage: install.sh [options]
@@ -58,6 +68,8 @@ Usage: install.sh [options]
   --dry-run                       Preview actions without writing to disk
   --check                         Audit installed files against source SHA256; exits 2 on drift/missing
   --force                         Overwrite drifted files after saving timestamped backups
+  --update                        Pull latest origin (ff-only unless --skip-pull), force sync, and re-verify
+  --skip-pull                     Skip git fetch/pull when running with --update
 EOF
       exit 0
       ;;
@@ -78,7 +90,29 @@ esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 KIT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="$(cd "${KIT_ROOT}/../.." && pwd)"
 BACKUP_DIR="${TARGET_ROOT}/.antigravity-kit-backups/$(date -u +%Y%m%d-%H%M%S)"
+
+if [ "$UPDATE" = "1" ] && { [ "$CHECK_ONLY" = "1" ] || [ "$DRY_RUN" = "1" ]; }; then
+  echo "--update cannot be combined with --check or --dry-run" >&2
+  exit 1
+fi
+
+KIT_VERSION="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["version"])' "${KIT_ROOT}/package.json")"
+
+did_pull="0"
+if [ "$UPDATE" = "1" ]; then
+  if [ "$SKIP_PULL" != "1" ] && [ -e "${REPO_ROOT}/.git" ]; then
+    if [ -n "$(git -C "${REPO_ROOT}" status --porcelain)" ]; then
+      echo "Refusing to auto-pull: working tree in ${REPO_ROOT} has uncommitted changes." >&2
+      exit 1
+    fi
+    git -C "${REPO_ROOT}" fetch origin
+    git -C "${REPO_ROOT}" pull --ff-only
+    did_pull="1"
+  fi
+  FORCE="1"
+fi
 
 sha256_file() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -183,11 +217,21 @@ sync_file() {
   fi
 }
 
+verify_pairs=""
+
+track_pair() {
+  local rel="$1"
+  local src="$2"
+  local dst="$3"
+  verify_pairs="${verify_pairs}${rel}|${src}|${dst}"$'\n'
+}
+
 if [ "$CONFIG_ONLY" != "1" ]; then
   PLUGIN_DST="${TARGET_ROOT}/plugins/antigravity-kit"
   for rel in plugin.json hooks.json hooks/lib/config-loader.cjs; do
     if [ -f "${KIT_ROOT}/${rel}" ]; then
       sync_file "plugins/antigravity-kit/${rel}" "${KIT_ROOT}/${rel}" "${PLUGIN_DST}/${rel}"
+      track_pair "plugins/antigravity-kit/${rel}" "${KIT_ROOT}/${rel}" "${PLUGIN_DST}/${rel}"
     fi
   done
   for dir in rules hooks; do
@@ -196,6 +240,7 @@ if [ "$CONFIG_ONLY" != "1" ]; then
         [ -f "$f" ] || continue
         base="$(basename "$f")"
         sync_file "plugins/antigravity-kit/${dir}/${base}" "$f" "${PLUGIN_DST}/${dir}/${base}"
+        track_pair "plugins/antigravity-kit/${dir}/${base}" "$f" "${PLUGIN_DST}/${dir}/${base}"
       done
     fi
   done
@@ -204,15 +249,41 @@ if [ "$CONFIG_ONLY" != "1" ]; then
       [ -f "$f" ] || continue
       base="$(basename "$f")"
       sync_file "workflows/${base}" "$f" "${TARGET_ROOT}/workflows/${base}"
+      track_pair "workflows/${base}" "$f" "${TARGET_ROOT}/workflows/${base}"
     done
   fi
 fi
 
-echo "antigravity-kit v0.6.0 | profile=${PROFILE} | status=${status} | target=${TARGET_ROOT}"
+verified_aligned="skipped"
+if [ "$UPDATE" = "1" ]; then
+  verified_aligned="true"
+  if [ ! -f "$CONFIG_FILE" ] || ! python3 - "$CONFIG_FILE" <<'PY' >/dev/null 2>&1
+import json, sys
+from pathlib import Path
+obj = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+assert isinstance(obj, dict) and obj.get("profile") in ("personal", "enterprise")
+PY
+  then
+    verified_aligned="false"
+    status="drifted"
+  fi
+  while IFS='|' read -r rel src dst; do
+    [ -n "$rel" ] || continue
+    if [ ! -f "$dst" ] || [ "$(sha256_file "$src")" != "$(sha256_file "$dst")" ]; then
+      verified_aligned="false"
+      status="drifted"
+    fi
+  done <<< "$verify_pairs"
+fi
+
+echo "antigravity-kit v${KIT_VERSION} | profile=${PROFILE} | status=${status} | target=${TARGET_ROOT}"
 echo "  files: total=${total} aligned=${aligned} created=${created} updated=${updated} drifted=${drifted} missing=${missing} skipped=${skipped}"
 echo "  config: ${config_status} (${CONFIG_FILE})"
+if [ "$UPDATE" = "1" ]; then
+  echo "  update: pulled=${did_pull} verifiedAligned=${verified_aligned}"
+fi
 
-if [ "$CHECK_ONLY" = "1" ] && [ "$status" != "aligned" ]; then
+if { [ "$CHECK_ONLY" = "1" ] || [ "$UPDATE" = "1" ]; } && [ "$status" != "aligned" ]; then
   exit 2
 fi
 exit 0

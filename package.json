@@ -1,6 +1,6 @@
 {
   "name": "agent-delivery-kit",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Zero-dependency engineering toolkit for multi-agent parallel coding & multi-forge Gitea/Forgejo/GitHub delivery: unified agent-delivery CLI (doctor/init/risk), multi-forge PR merge train refinery, single-flight CI control-plane autopilot, Git worktree lease + AI context-budget governor, portable Antigravity optimization kit (rules, quota hooks, workflows, desktop-launcher), 7-tool stdio MCP server, and Tier 2B blue-green & Prometheus templates.",
   "license": "Apache-2.0",
   "private": true,
@@ -26,6 +26,8 @@
   ],
   "scripts": {
     "doctor": "node bin/agent-delivery.mjs doctor",
+    "check:kit-drift": "node scripts/check-kit-drift.mjs",
+    "test:kit-drift": "node --test scripts/check-kit-drift.test.mjs",
     "check:sanitize": "node scripts/check-public-sanitization.mjs",
     "test:sanitize": "node --test scripts/check-public-sanitization.test.mjs",
     "test:antigravity-kit": "npm --prefix packages/antigravity-kit test",

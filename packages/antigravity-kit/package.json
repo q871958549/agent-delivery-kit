@@ -1,6 +1,6 @@
 {
   "name": "antigravity-kit",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Portable, zero-dependency Antigravity optimization kit: concise communication style, quota & routing guardrails, fail-open hooks, generic desktop-launcher MCP, dynamic multi-agent workflows, and cross-machine sync installer.",
   "license": "Apache-2.0",
   "files": [

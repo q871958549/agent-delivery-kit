@@ -7,8 +7,8 @@
     and optional desktop-launcher MCP plugin into $TargetRoot (default: ~/.gemini/config).
   - Separates public kit files from machine-local overrides (~/.config/antigravity-kit/local.env.json)
     so work-only endpoints/tools never enter the public repository.
-  - Supports -DryRun, -Check (SHA256 drift detection), -ConfigOnly (for work machines
-    that already run bespoke internal plugins), -Force (with timestamped backups), and -AsJson.
+  - Supports -DryRun, -Check (SHA256 drift detection), -Update (git pull --ff-only + force sync + re-verify),
+    -ConfigOnly (for work machines that already run bespoke internal plugins), -Force (with timestamped backups), and -AsJson.
 #>
 [CmdletBinding()]
 param(
@@ -22,6 +22,8 @@ param(
   [switch]$DryRun,
   [switch]$Check,
   [switch]$Force,
+  [switch]$Update,
+  [switch]$SkipPull,
   [switch]$AsJson
 )
 
@@ -29,6 +31,15 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $KitRoot = Split-Path $PSScriptRoot -Parent
+$RepoRoot = Split-Path (Split-Path $KitRoot -Parent) -Parent
+$kitPkgPath = Join-Path $KitRoot 'package.json'
+if (-not (Test-Path -LiteralPath $kitPkgPath -PathType Leaf)) {
+  throw "Missing package.json under KitRoot: $kitPkgPath"
+}
+$kitVersion = [string]((Get-Content -LiteralPath $kitPkgPath -Raw -Encoding UTF8 | ConvertFrom-Json).version)
+if (-not $kitVersion) {
+  throw "Empty version in $kitPkgPath"
+}
 $HomeDir = if ($env:USERPROFILE) { $env:USERPROFILE } elseif ($env:HOME) { $env:HOME } else { [Environment]::GetFolderPath('UserProfile') }
 
 if (-not $TargetRoot) {
@@ -157,11 +168,38 @@ function Ensure-LocalConfig {
   }
 }
 
+if ($Update -and ($Check -or $DryRun)) {
+  throw '-Update cannot be combined with -Check or -DryRun.'
+}
+
+$didPull = $false
+if ($Update) {
+  if (-not $SkipPull -and (Test-Path -LiteralPath (Join-Path $RepoRoot '.git'))) {
+    $dirty = @(& git -C $RepoRoot status --porcelain)
+    if ($LASTEXITCODE -ne 0) {
+      throw "Failed to inspect git working tree in $RepoRoot"
+    }
+    if ($dirty.Count -gt 0) {
+      throw "Refusing to auto-pull: working tree in $RepoRoot has uncommitted changes. Pass -SkipPull or commit/stash changes first."
+    }
+    & git -C $RepoRoot fetch origin
+    if ($LASTEXITCODE -ne 0) {
+      throw "git fetch origin failed in $RepoRoot"
+    }
+    & git -C $RepoRoot pull --ff-only
+    if ($LASTEXITCODE -ne 0) {
+      throw "git pull --ff-only failed in $RepoRoot"
+    }
+    $didPull = $true
+  }
+  $Force = $true
+}
+
 $plan = @(Build-InstallPlan)
 $backupDir = Join-Path (Join-Path $TargetRoot '.antigravity-kit-backups') (Get-Date -Format 'yyyyMMdd-HHmmss')
 
 $summary = [ordered]@{
-  kitVersion = '0.6.0'
+  kitVersion = $kitVersion
   profile = $Profile
   configOnly = [bool]$ConfigOnly
   dryRun = [bool]$DryRun
@@ -182,6 +220,7 @@ $summary = [ordered]@{
   driftedFiles = [System.Collections.Generic.List[string]]::new()
   missingFiles = [System.Collections.Generic.List[string]]::new()
   desktopMcpConfig = $null
+  update = $null
 }
 
 $summary.configStatus = Ensure-LocalConfig -CheckOnly:$Check -PreviewOnly:$DryRun
@@ -269,12 +308,43 @@ if (-not $ConfigOnly -and $IncludeDesktopLauncher -and -not $Check) {
   }
 }
 
+if ($Update) {
+  $recheckCfg = Ensure-LocalConfig -CheckOnly
+  $recheckAligned = ($recheckCfg.status -eq 'aligned')
+  foreach ($entry in $plan) {
+    if (-not (Test-Path -LiteralPath $entry.Dst -PathType Leaf)) {
+      $recheckAligned = $false
+      if (-not $summary.missingFiles.Contains($entry.Rel)) {
+        $summary.missingFiles.Add($entry.Rel) | Out-Null
+      }
+      continue
+    }
+    if ((Get-FileSha256 -FilePath $entry.Src) -ne (Get-FileSha256 -FilePath $entry.Dst)) {
+      $recheckAligned = $false
+      if (-not $summary.driftedFiles.Contains($entry.Rel)) {
+        $summary.driftedFiles.Add($entry.Rel) | Out-Null
+      }
+    }
+  }
+  if (-not $recheckAligned) {
+    $summary.status = 'drifted'
+  }
+  $summary.update = [ordered]@{
+    enabled = $true
+    pulled = $didPull
+    verifiedAligned = $recheckAligned
+  }
+}
+
 if ($AsJson) {
   $summary | ConvertTo-Json -Depth 8
 } else {
   Write-Output ("antigravity-kit v{0} | profile={1} | status={2} | target={3}" -f $summary.kitVersion, $summary.profile, $summary.status, $summary.targetRoot)
   Write-Output ("  files: total={0} aligned={1} created={2} updated={3} drifted={4} missing={5} skipped={6}" -f $summary.counts.total, $summary.counts.aligned, $summary.counts.created, $summary.counts.updated, $summary.counts.drifted, $summary.counts.missing, $summary.counts.skipped)
   Write-Output ("  config: {0} ({1})" -f $summary.configStatus.status, $summary.configStatus.path)
+  if ($summary.update) {
+    Write-Output ("  update: pulled={0} verifiedAligned={1}" -f $summary.update.pulled, $summary.update.verifiedAligned)
+  }
   if ($summary.driftedFiles.Count -gt 0) {
     Write-Output ("  drifted: {0}" -f ($summary.driftedFiles -join ', '))
   }
@@ -283,7 +353,7 @@ if ($AsJson) {
   }
 }
 
-if ($Check -and $summary.status -ne 'aligned') {
+if (($Check -or $Update) -and $summary.status -ne 'aligned') {
   exit 2
 }
 exit 0

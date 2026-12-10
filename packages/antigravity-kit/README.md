@@ -18,6 +18,9 @@ pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install
 # Install / update rules, hooks, workflows, and desktop-launcher
 pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install.ps1 -Profile personal -Force
 
+# One-command pull + force sync + re-verify (home machine upgrade)
+pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install.ps1 -Profile personal -Update
+
 # Audit local config against repository SHA256 (non-zero exit on drift)
 pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install.ps1 -Check
 ```
@@ -31,8 +34,23 @@ bash ./packages/antigravity-kit/scripts/install.sh --profile personal --dry-run
 # Install / update
 bash ./packages/antigravity-kit/scripts/install.sh --profile personal --force
 
+# One-command pull + force sync + re-verify
+bash ./packages/antigravity-kit/scripts/install.sh --profile personal --update
+
 # Drift check
 bash ./packages/antigravity-kit/scripts/install.sh --check
+```
+
+### Dual-Machine Drift Verification (`check:kit-drift`)
+
+Audit kit self-consistency (`--self`), personal installs, or enterprise `driftSync.mirrors` (`exact` SHA256 or `invariants` snippet checks configured in `~/.config/antigravity-kit/local.env.json`):
+
+```bash
+# Self-consistency & invariant check (runs in CI)
+npm run check:kit-drift -- --self --json
+
+# Full machine drift audit (exit 2 on drift)
+npm run check:kit-drift -- --json
 ```
 
 ### Enterprise Workstations with Bespoke Internal Plugins (`-ConfigOnly`)

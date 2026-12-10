@@ -2,6 +2,12 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [0.6.1] - 2026-12-10
+
+### Added
+- **Dual-Machine Drift Audit (`scripts/check-kit-drift.mjs`)**: Verifies package/CLI version alignment (`root`, `packages/antigravity-kit`, `bin/agent-delivery.mjs`), enforces core silent-context & communication invariants (`--self`), and checks personal installs (LF-normalized SHA256) or enterprise `driftSync.mirrors` (`exact` / `invariants`) from `~/.config/antigravity-kit/local.env.json`.
+- **One-Command Cross-Machine Updater (`install.ps1 -Update` / `install.sh --update`)**: Performs clean working-tree checks, `git pull --ff-only` (skippable via `-SkipPull` / `--skip-pull`), timestamped backup overwrite, and immediate post-sync SHA256 alignment verification; removes hardcoded kit versions in favor of reading `packages/antigravity-kit/package.json`.
+
 ## [0.6.0] - 2026-12-10
 
 ### Added

@@ -58,7 +58,20 @@ try {
   $entParsed = Get-Content -LiteralPath $entCfg -Raw | ConvertFrom-Json
   Assert-True ($entParsed.profile -eq 'enterprise' -and $entParsed.externalOffload.enabled -eq $true) 'Enterprise config initialized'
 
-  Write-Output 'antigravity-kit installer contract tests PASSED (6/6).'
+  # 7. -Update -SkipPull auto-heals drifted files, creates backup, and re-verifies alignment
+  Add-Content -LiteralPath $rulePath -Value "`n# another drift before update"
+  $updJson = & $installer -Profile personal -TargetRoot $target -ConfigFile $cfgFile -Update -SkipPull -AsJson | ConvertFrom-Json
+  Assert-True ($LASTEXITCODE -eq 0) "Update should exit 0, got $LASTEXITCODE"
+  Assert-True ($updJson.status -eq 'aligned') 'Update status should be aligned'
+  Assert-True ($updJson.counts.updated -eq 1) 'Update should overwrite 1 drifted file'
+  Assert-True ($null -ne $updJson.update -and $updJson.update.verifiedAligned -eq $true -and $updJson.update.pulled -eq $false) 'Update summary should report verifiedAligned=true and pulled=false'
+
+  # 8. kitVersion matches packages/antigravity-kit/package.json dynamically
+  $kitPkgPath = Join-Path (Split-Path $PSScriptRoot -Parent) 'package.json'
+  $expectedVer = [string]((Get-Content -LiteralPath $kitPkgPath -Raw | ConvertFrom-Json).version)
+  Assert-True ($chkJson.kitVersion -eq $expectedVer) "Expected dynamic kitVersion '$expectedVer', got '$($chkJson.kitVersion)'"
+
+  Write-Output 'antigravity-kit installer contract tests PASSED (8/8).'
 } finally {
   if (Test-Path -LiteralPath $tmpRoot) {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -Confirm:$false

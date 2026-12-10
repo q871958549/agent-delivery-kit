@@ -145,6 +145,10 @@ jobs:
           python-version: '3.12'
       - name: Run antigravity-kit Hook & Config tests
         run: npm run test:antigravity-kit
+      - name: Run dual-machine kit drift tests & self-audit
+        run: |
+          npm run test:kit-drift
+          npm run check:kit-drift -- --self --json
       - name: Run antigravity-kit desktop-launcher unit tests
         run: python3 -B -m unittest discover -s packages/antigravity-kit/plugins/desktop-launcher/server -p "test_*.py" -v
       - name: Validate Bash installer syntax & dry-run
@@ -161,6 +165,8 @@ jobs:
           for p in [
               pathlib.Path("packages/antigravity-kit/scripts/install.sh"),
               pathlib.Path("scripts/check-public-sanitization.mjs"),
+              pathlib.Path("scripts/check-kit-drift.mjs"),
+              pathlib.Path("scripts/check-kit-drift.test.mjs"),
               pathlib.Path(".github/workflows/ci.yml"),
           ]:
               assert b"\r" not in p.read_bytes(), f"CRLF found in {p}"
