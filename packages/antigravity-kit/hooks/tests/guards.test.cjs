@@ -1,0 +1,177 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { evaluateSubagentModelGuard } = require('../pre-subagent-model-guard.cjs');
+const { evaluateReadFloodGuard } = require('../pre-read-flood-guard.cjs');
+const { evaluateCommandBloatGuard, isUnboundedDumpCommand } = require('../pre-command-bloat-guard.cjs');
+const { evaluatePreMcpCall, evaluatePostMcpCall } = require('../mcp-circuit-breaker.cjs');
+const { evaluateCommand } = require('../guard-secrets.cjs');
+
+const KIT_ROOT = path.resolve(__dirname, '../..');
+
+test('hooks.json references existing hook scripts cleanly', () => {
+  const hooksCfg = JSON.parse(fs.readFileSync(path.join(KIT_ROOT, 'hooks.json'), 'utf8'));
+  const cmds = [];
+  for (const group of Object.values(hooksCfg)) {
+    for (const phaseEntries of Object.values(group)) {
+      for (const entry of phaseEntries) {
+        for (const h of entry.hooks || []) {
+          cmds.push(h.command);
+        }
+      }
+    }
+  }
+  assert.ok(cmds.length >= 6);
+  for (const cmd of cmds) {
+    const match = cmd.match(/^node\s+\.\/(hooks\/[^\s]+\.cjs)/);
+    assert.ok(match, `Expected relative node hook command, got: ${cmd}`);
+    assert.ok(fs.existsSync(path.join(KIT_ROOT, match[1])), `Missing hook target: ${match[1]}`);
+  }
+});
+
+test('pre-subagent-model-guard enforces flash/flash_lite downgrade and [allow-pro] opt-in', () => {
+  const omit = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Prompt: 'find files' } } },
+    { telemetryFile: '', configOverride: { externalOffload: { enabled: false } } }
+  );
+  assert.equal(omit.decision, 'deny');
+  assert.match(omit.reason, /Model: "flash"/);
+
+  const allowFlash = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Prompt: 'find files' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(allowFlash.decision, 'allow');
+
+  const proBlocked = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'pro', Prompt: 'solve bug' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(proBlocked.decision, 'deny');
+
+  const proAllowed = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'pro', Prompt: '[allow-pro] solve hard race' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(proAllowed.decision, 'allow');
+});
+
+test('pre-read-flood-guard triggers once at >=150k burst then allows retry immediately', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-read-flood-'));
+  const st = path.join(dir, 'read-flood.json');
+  const base = 5_000_000;
+  for (let i = 0; i < 5; i++) {
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-1', toolCall: { name: 'read_file', args: { Path: `f${i}.ts` } } },
+        { statePath: st, activeTokensOverride: 165000, nowMs: base + i * 1000 }
+      ),
+      { decision: 'allow' }
+    );
+  }
+  const sixth = evaluateReadFloodGuard(
+    { conversationId: 'rf-1', toolCall: { name: 'read_file', args: { Path: 'f5.ts' } } },
+    { statePath: st, activeTokensOverride: 165000, nowMs: base + 5000 }
+  );
+  assert.equal(sixth.decision, 'deny');
+  assert.deepEqual(
+    evaluateReadFloodGuard(
+      { conversationId: 'rf-1', toolCall: { name: 'read_file', args: { Path: 'f5.ts' } } },
+      { statePath: st, activeTokensOverride: 165000, nowMs: base + 6000 }
+    ),
+    { decision: 'allow' }
+  );
+});
+
+test('pre-command-bloat-guard catches unbounded dumps and burst retries', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-bloat-'));
+  const sp = path.join(dir, 'cmd-bloat.json');
+
+  assert.equal(isUnboundedDumpCommand('cat app.log'), true);
+  assert.equal(isUnboundedDumpCommand('git diff --stat'), false);
+
+  const dumpDeny = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-1', toolCall: { name: 'run_command', args: { CommandLine: 'git log origin/main' } } },
+    { activeTokensOverride: 110000, nowMs: 1_000_000, statePath: sp }
+  );
+  assert.equal(dumpDeny.decision, 'deny');
+
+  const dumpRetry = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-1', toolCall: { name: 'run_command', args: { CommandLine: 'git log origin/main' } } },
+    { activeTokensOverride: 110000, nowMs: 1_005_000, statePath: sp }
+  );
+  assert.equal(dumpRetry.decision, 'allow');
+});
+
+test('mcp-circuit-breaker trips on timeout and blocks missing workingDirectory', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-mcp-breaker-'));
+  const sp = path.join(dir, 'breaker.json');
+
+  const badDir = evaluatePreMcpCall(
+    {
+      conversationId: 'c1',
+      toolCall: {
+        name: 'call_mcp_tool',
+        args: { ServerName: 'demo-mcp', ToolName: 'run', Arguments: { workingDirectory: '/does/not/exist/12345' } },
+      },
+    },
+    { statePath: sp, existsSync: () => false }
+  );
+  assert.equal(badDir.decision, 'deny');
+
+  evaluatePostMcpCall(
+    {
+      conversationId: 'c1',
+      toolCall: { name: 'call_mcp_tool', args: { ServerName: 'demo-mcp', ToolName: 'search', Arguments: {} } },
+      error: 'mcp_deadline_exceeded: timeout after 60s',
+    },
+    { statePath: sp, nowMs: 1_000_000 }
+  );
+
+  const tripped = evaluatePreMcpCall(
+    {
+      conversationId: 'c1',
+      toolCall: { name: 'call_mcp_tool', args: { ServerName: 'demo-mcp', ToolName: 'search', Arguments: {} } },
+    },
+    { statePath: sp, nowMs: 1_060_000, existsSync: () => true }
+  );
+  assert.equal(tripped.decision, 'deny');
+  assert.match(tripped.reason, /熔断冷却期/);
+});
+
+test('guard-secrets blocks .env.prod and custom extraPatterns while allowing .example and git diff', () => {
+  assert.equal(evaluateCommand('git add .env.prod'), '.env.prod');
+  assert.equal(evaluateCommand('git add .env.prod.example'), null);
+  assert.equal(evaluateCommand('git diff .env.prod'), null);
+  assert.equal(
+    evaluateCommand('git commit -m "oops" private-corp.json', { extraPatterns: ['private-corp.json'] }),
+    'private-corp.json'
+  );
+});
+
+test('CLI stdin fail-open smoke checks pass for all hooks', () => {
+  const scripts = [
+    ['hooks/habit-coach.cjs'],
+    ['hooks/pre-subagent-model-guard.cjs'],
+    ['hooks/pre-read-flood-guard.cjs'],
+    ['hooks/pre-command-bloat-guard.cjs'],
+    ['hooks/mcp-circuit-breaker.cjs', '--phase', 'pre'],
+    ['hooks/mcp-circuit-breaker.cjs', '--phase', 'post'],
+    ['hooks/guard-secrets.cjs'],
+  ];
+  for (const args of scripts) {
+    const out = execFileSync(process.execPath, args, {
+      cwd: KIT_ROOT,
+      input: '{invalid json',
+      encoding: 'utf8',
+    });
+    const parsed = JSON.parse(out);
+    assert.ok(parsed && typeof parsed === 'object');
+  }
+});

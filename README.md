@@ -16,6 +16,7 @@ Zero third-party npm, pip, or PowerShell runtime dependencies. Extracted from re
 | [`packages/gitea-refinery-kit`](packages/gitea-refinery-kit/README.md) | `node-python` | Zero-dependency Gitea / Forgejo / GitHub multi-forge adapter, PR merge queue, speculative batch merge train (via git merge-tree), migration/infra risk classifier, HMAC pre-ack gate, and ephemeral zombie runner GC. |
 | [`packages/gitea-runner-autopilot`](packages/gitea-runner-autopilot/README.md) | `python-shell` | Zero-dependency self-hosted Gitea / Forgejo CI control-plane autopilot: single-flight concurrency broker daemon, post-merge master branch health guard, ephemeral runner loop, and lock-safe Docker/BuildKit disk GC. |
 | [`packages/agent-worktree-governor`](packages/agent-worktree-governor/README.md) | `node-pwsh` | Zero-dependency Git worktree lease lifecycle governor, fail-closed pre-push admission hook, and AI coding agent context-budget & repo-hygiene ratchets for multi-session workflows (Claude Code, Codex, Cursor, Antigravity). |
+| [`packages/antigravity-kit`](packages/antigravity-kit/README.md) | `node-py-pwsh` | Portable **Antigravity** optimization kit: concise communication style, quota-aware routing & silent context self-control, fail-open safety/model-downgrade hooks, Windows interactive `desktop-launcher` MCP, reusable workflows, and cross-machine sync installer (`install.ps1` / `install.sh`). |
 | [`mcp/agent-delivery-mcp.mjs`](mcp/agent-delivery-mcp.mjs) | `node-mcp` | Zero-dependency 7-tool Stdio MCP Server (context budget, repo hygiene, EF/infra risk, pre-ack verify, speculative merge train) |
 
 ## CLI Quick Start / 统一 CLI 快速上手
@@ -89,9 +90,30 @@ flowchart LR
 
 ## Quick Start / 快速上手
 
+### Sync Antigravity Experience Across Machines (Work & Home)
+
+Keep one public kit in this repository and keep machine-only settings in `~/.config/antigravity-kit/local.env.json` (never committed):
+
+```powershell
+# Windows (Home / Personal machine)
+pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install.ps1 -Profile personal -Force
+
+# Windows (Work machine with existing custom plugins — manage local override only)
+pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install.ps1 -Profile enterprise -ConfigOnly
+```
+
 ```bash
-# 0. MCP Server & Tools Verification
-npm run test:mcp
+# macOS / Linux (Bash) & Drift Audit
+bash ./packages/antigravity-kit/scripts/install.sh --profile personal --force
+bash ./packages/antigravity-kit/scripts/install.sh --check
+```
+
+### Run Verification Suites
+
+```bash
+# 0. Public Sanitization Gate, CLI & MCP Server Verification
+npm run test:sanitize && npm run check:sanitize
+npm run test:mcp && npm run test:antigravity-kit
 
 # 1. Agent Worktree Governor (Git worktree leases + pre-push + AI context/hygiene ratchets)
 npm run test:governor

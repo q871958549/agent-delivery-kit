@@ -2,6 +2,13 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [0.6.0] - 2026-12-10
+
+### Added
+- **Portable Antigravity Optimization Kit (`packages/antigravity-kit`)**: Unified all Antigravity rules (`communication-style.md`, `quota-and-routing.md`), silent context self-control & quota-saving hooks (`habit-coach.cjs`, `pre-subagent-model-guard.cjs`, `pre-read-flood-guard.cjs`, `pre-command-bloat-guard.cjs`, `mcp-circuit-breaker.cjs`, `guard-secrets.cjs`), sanitized Windows interactive `desktop-launcher` MCP server, and reusable `workflows/*.py` into one public Monorepo package.
+- **Cross-Machine Sync Installer (`install.ps1` / `install.sh`)**: Added `--profile personal|enterprise`, `--check` SHA256 drift detection, `--dry-run`, `--config-only` (avoids duplicate hooks on workstations with bespoke internal plugins), and machine-local override separation (`~/.config/antigravity-kit/local.env.json`).
+- **Public Sanitization Gate (`scripts/check-public-sanitization.mjs`)**: Added automated zero-leakage scanning for internal domains, identifiers, workstation paths, internal/prod IPs, and credential patterns, enforced via GitHub Actions CI (`public-sanitization-gate`, `antigravity-kit-node`, `antigravity-kit-pwsh`).
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

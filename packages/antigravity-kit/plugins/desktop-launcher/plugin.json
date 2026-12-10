@@ -1,0 +1,14 @@
+{
+  "name": "desktop-launcher",
+  "displayName": "Desktop App Launcher",
+  "description": "Zero-dependency Windows interactive desktop MCP server to search and launch Desktop/Start Menu applications and reveal or open local files/folders across Window Station boundaries.",
+  "version": "0.3.0",
+  "author": {
+    "name": "agent-delivery-kit contributors"
+  },
+  "suggestedPrompts": [
+    "List available desktop applications",
+    "Open Notepad on my desktop",
+    "Reveal this folder in File Explorer"
+  ]
+}

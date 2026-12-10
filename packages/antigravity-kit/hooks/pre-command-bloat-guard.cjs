@@ -1,0 +1,171 @@
+'use strict';
+/**
+ * Antigravity PreToolUse Hook —— 主会话 run_command 冗余回灌守卫。
+ *
+ * 规则：
+ *   - 自动化/子代理会话立即放行；
+ *   - Rule A（>=100k tokens）：无限界符的大输出转储（Get-Content/gc/cat/type/git diff/git log）一次性劝导，重试秒放行；
+ *   - Rule B（>=120k tokens）：180 秒内连续 >=8 次 run_command 一次性劝导改走精准校验或子代理，重试秒放行；
+ *   - 100% fail-open。
+ */
+const fs = require('node:fs');
+const path = require('node:path');
+const { inspectTranscriptTail, isAutomatedSession } = require('./habit-coach.cjs');
+const { loadKitConfig } = require('./lib/config-loader.cjs');
+
+const BURST_WINDOW_MS = 180 * 1000;
+const BURST_THRESHOLD = 8;
+const COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_TRACKED_CONVS = 40;
+
+function readJsonSafe(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return {};
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeStateSafe(statePath, state) {
+  try {
+    if (!statePath) return;
+    fs.mkdirSync(path.dirname(statePath), { recursive: true });
+    const entries = Object.entries(state.conversations || {}).filter(([, v]) => v && typeof v === 'object');
+    entries.sort((a, b) => (Number(b[1].updatedMs) || 0) - (Number(a[1].updatedMs) || 0));
+    const pruned = {
+      schemaVersion: 1,
+      conversations: Object.fromEntries(entries.slice(0, MAX_TRACKED_CONVS)),
+    };
+    const tmp = `${statePath}.tmp.${process.pid}`;
+    fs.writeFileSync(tmp, JSON.stringify(pruned), 'utf8');
+    fs.renameSync(tmp, statePath);
+  } catch {
+    // 100% fail-open
+  }
+}
+
+function isUnboundedDumpCommand(cmdLine) {
+  const raw = String(cmdLine || '').trim();
+  if (!raw) return false;
+  const hasBoundedModifier =
+    /(?:^|\s)(?:-Head|-Tail|-TotalCount|-First|-Last|-n\b|--max-count\b|--stat\b|--shortstat\b|--name-only\b|--name-status\b|--oneline\s+-n\b|-[0-9]+\b)/i.test(
+      raw
+    ) ||
+    /(?:\|\s*(?:Select-Object|Select-String|head\b|tail\b|findstr\b|Measure-Object|wc\b)|(?:>|Out-File))/i.test(raw);
+  if (hasBoundedModifier) return false;
+
+  if (/(?:^|[;&|]\s*)(?:Get-Content|gc|cat|type)\s+/i.test(raw)) {
+    return true;
+  }
+  if (/\bgit\b[^;&|]*\b(?:diff|log)\b/i.test(raw)) {
+    return true;
+  }
+  return false;
+}
+
+function evaluateCommandBloatGuard(event, options = {}) {
+  try {
+    if (!event || typeof event !== 'object') return { decision: 'allow' };
+    if (isAutomatedSession(event)) return { decision: 'allow' };
+
+    const tc = event.toolCall && typeof event.toolCall === 'object' ? event.toolCall : null;
+    const name = String((tc && tc.name) || event.tool_name || event.toolName || '').trim();
+    if (name !== 'run_command') return { decision: 'allow' };
+
+    const cfg = loadKitConfig(options);
+    const dumpTokens = Number(cfg.contextThresholds.cmdDumpTokens) || 100000;
+    const burstTokens = Number(cfg.contextThresholds.cmdBurstTokens) || 120000;
+
+    const activeTokens = Number.isFinite(Number(options.activeTokensOverride))
+      ? Number(options.activeTokensOverride)
+      : inspectTranscriptTail(event.transcriptPath, event.initialNumSteps).activeTokens;
+    if (activeTokens < dumpTokens) {
+      return { decision: 'allow' };
+    }
+
+    const args = (tc && (tc.args || tc.arguments)) || {};
+    const cmdLine = String(args.CommandLine || args.command || '').trim();
+    const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+    const statePath = Object.prototype.hasOwnProperty.call(options, 'statePath')
+      ? options.statePath
+      : path.join(cfg.telemetryDir, 'cmd-bloat-state.json');
+    const cid = String(event.conversationId || '').trim() || '_default';
+
+    const state = readJsonSafe(statePath);
+    if (!state.conversations || typeof state.conversations !== 'object') {
+      state.conversations = {};
+    }
+    const prev =
+      state.conversations[cid] && typeof state.conversations[cid] === 'object' ? state.conversations[cid] : {};
+    const lastNudgeMs = Number.isFinite(Number(prev.lastNudgeMs)) ? Number(prev.lastNudgeMs) : 0;
+    const recentCmds = Array.isArray(prev.cmdsMs)
+      ? prev.cmdsMs.map(Number).filter((ts) => Number.isFinite(ts) && nowMs - ts <= BURST_WINDOW_MS && ts <= nowMs + 5000)
+      : [];
+    recentCmds.push(nowMs);
+
+    const cooldownReady = nowMs - lastNudgeMs >= COOLDOWN_MS;
+    const hitDump = activeTokens >= dumpTokens && isUnboundedDumpCommand(cmdLine);
+    const hitBurst = activeTokens >= burstTokens && recentCmds.length >= BURST_THRESHOLD;
+
+    if (cooldownReady && (hitDump || hitBurst)) {
+      state.conversations[cid] = {
+        cmdsMs: [],
+        lastNudgeMs: nowMs,
+        updatedMs: nowMs,
+      };
+      writeStateSafe(statePath, state);
+      const approxK = Math.round(activeTokens / 1000);
+      const ext = cfg.externalOffload || {};
+      const verifyHint = cfg.verifyCommandHint ? `（例如 \`${cfg.verifyCommandHint}\`）` : '';
+
+      if (hitDump) {
+        const offloadTxt =
+          ext.enabled && ext.researchTool ? `或改调 \`${ext.researchTool}\`` : '或改由 `flash` 子代理抽取摘要';
+        return {
+          decision: 'deny',
+          reason: `[命令冗余回灌守卫] 主会话活跃上下文已达 ~${approxK}k tokens，正执行未限行的 Get-Content / cat / git diff / git log 转储。请加 -Tail/-Head/--stat/-n 参数限行${offloadTxt}；确需完整输出直接重试本调用即可放行（10 分钟冷却）。`,
+        };
+      }
+      const workerTxt =
+        ext.enabled && (ext.workerTool || ext.batchTool)
+          ? `或通过 \`${ext.workerTool || ext.batchTool}\` 外包执行`
+          : '或通过 `invoke_subagent(..., Model="flash")` 批量收口';
+      return {
+        decision: 'deny',
+        reason: `[高频命令回灌守卫] 主会话活跃上下文已达 ~${approxK}k tokens，且近 3 分钟已连续运行 ${recentCmds.length} 次 run_command。请改用合并脚本/增量校验${verifyHint}${workerTxt}；确需继续直接重试本调用即可放行（10 分钟冷却）。`,
+      };
+    }
+
+    state.conversations[cid] = {
+      cmdsMs: recentCmds.slice(-20),
+      lastNudgeMs,
+      updatedMs: nowMs,
+    };
+    writeStateSafe(statePath, state);
+    return { decision: 'allow' };
+  } catch {
+    return { decision: 'allow' };
+  }
+}
+
+if (require.main === module) {
+  let out = { decision: 'allow' };
+  try {
+    const raw = fs.readFileSync(0, 'utf8');
+    const event = JSON.parse(raw || '{}');
+    out = evaluateCommandBloatGuard(event);
+  } catch {
+    out = { decision: 'allow' };
+  }
+  process.stdout.write(JSON.stringify(out));
+}
+
+module.exports = {
+  evaluateCommandBloatGuard,
+  isUnboundedDumpCommand,
+  BURST_THRESHOLD,
+  BURST_WINDOW_MS,
+  COOLDOWN_MS,
+};

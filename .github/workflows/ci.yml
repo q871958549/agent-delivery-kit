@@ -119,3 +119,65 @@ jobs:
           npm pack --dry-run
           npm --prefix packages/gitea-refinery-kit pack --dry-run
           npm --prefix packages/agent-worktree-governor pack --dry-run
+          (cd packages/antigravity-kit && npm pack --dry-run)
+
+  public-sanitization-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run sanitization gate unit tests
+        run: npm run test:sanitize
+      - name: Scan repository for leaked internal identifiers or credentials
+        run: npm run check:sanitize
+
+  antigravity-kit-node:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run antigravity-kit Hook & Config tests
+        run: npm run test:antigravity-kit
+      - name: Run antigravity-kit desktop-launcher unit tests
+        run: python3 -B -m unittest discover -s packages/antigravity-kit/plugins/desktop-launcher/server -p "test_*.py" -v
+      - name: Validate Bash installer syntax & dry-run
+        run: |
+          bash -n packages/antigravity-kit/scripts/install.sh
+          bash packages/antigravity-kit/scripts/install.sh --profile personal --dry-run --target-root /tmp/agy-kit-dry --config-file /tmp/agy-local.env.json
+      - name: Validate dynamic workflows & strict LF endings
+        run: |
+          python3 -c '
+          import ast, pathlib
+          for p in sorted(pathlib.Path("packages/antigravity-kit/workflows").glob("*.py")):
+              compile(p.read_text(encoding="utf-8"), str(p), "exec", ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+              assert b"\r" not in p.read_bytes(), f"CRLF found in {p}"
+          for p in [
+              pathlib.Path("packages/antigravity-kit/scripts/install.sh"),
+              pathlib.Path("scripts/check-public-sanitization.mjs"),
+              pathlib.Path(".github/workflows/ci.yml"),
+          ]:
+              assert b"\r" not in p.read_bytes(), f"CRLF found in {p}"
+          print("Validated workflows (top-level await) and strict LF.")
+          '
+
+  antigravity-kit-pwsh:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run PowerShell installer contract tests
+        run: npm run test:antigravity-kit:install
+      - name: Run desktop-launcher Python unit tests on Windows
+        run: python -B -m unittest discover -s packages/antigravity-kit/plugins/desktop-launcher/server -p "test_*.py" -v

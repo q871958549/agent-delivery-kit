@@ -1,0 +1,28 @@
+{
+  "name": "antigravity-kit",
+  "version": "0.6.0",
+  "description": "Portable, zero-dependency Antigravity optimization kit: concise communication style, quota & routing guardrails, fail-open hooks, generic desktop-launcher MCP, dynamic multi-agent workflows, and cross-machine sync installer.",
+  "license": "Apache-2.0",
+  "files": [
+    "README.md",
+    "package.json",
+    "plugin.json",
+    "hooks.json",
+    "config/",
+    "rules/",
+    "hooks/",
+    "plugins/",
+    "workflows/",
+    "scripts/"
+  ],
+  "scripts": {
+    "test": "node --test hooks/tests/*.test.cjs",
+    "test:desktop-launcher": "python3 -B -m unittest discover -s plugins/desktop-launcher/server -p \"test_*.py\" -v",
+    "test:install": "pwsh -NoProfile -NonInteractive -File scripts/test-install.ps1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q871958549/agent-delivery-kit.git",
+    "directory": "packages/antigravity-kit"
+  }
+}

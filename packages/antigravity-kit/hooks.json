@@ -1,0 +1,81 @@
+{
+  "antigravity-secret-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/guard-secrets.cjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
+  "antigravity-quota-and-stability-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-command-bloat-guard.cjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-subagent-model-guard.cjs",
+            "timeout": 8
+          }
+        ]
+      },
+      {
+        "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-read-flood-guard.cjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/mcp-circuit-breaker.cjs --phase pre",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/mcp-circuit-breaker.cjs --phase post",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  },
+  "antigravity-habit-coach": {
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "node ./hooks/habit-coach.cjs",
+        "timeout": 5
+      }
+    ]
+  }
+}
