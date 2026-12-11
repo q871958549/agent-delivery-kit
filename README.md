@@ -20,6 +20,12 @@ Zero third-party npm, pip, or PowerShell runtime dependencies. Extracted from re
 | [`packages/dsh-kit`](packages/dsh-kit/README.md) | `markdown-pwsh` | Portable **DeepSeek Harness (DSH)** kit: six native skills ported from Antigravity `run_workflow` multi-agent workflows (PR conflict triage, CI failure diagnosis, pre-release impact audit, feature kickoff recon, prod alert triage, targeted E2E + playwright visual check), plus a render-and-install script for `~/.dsh/skills`. |
 | [`mcp/agent-delivery-mcp.mjs`](mcp/agent-delivery-mcp.mjs) | `node-mcp` | Zero-dependency 7-tool Stdio MCP Server (context budget, repo hygiene, EF/infra risk, pre-ack verify, speculative merge train) |
 
+## Zero-Touch Auto-Merge Pipeline / 零人工自动合入
+
+This repository dogfoods its own refinery: [`.github/workflows/refinery.yml`](.github/workflows/refinery.yml) runs `packages/gitea-refinery-kit` against GitHub as soon as CI finishes (plus a 10-minute reconcile), squash-merges every green PR and deletes the merged branch. Fork PRs and PRs carrying `hotfix` / `do-not-merge` / `blocked` / `hold` / `wip` / `manual-merge` are never auto-merged; the EF migration freeze gate still applies.
+
+本仓库使用自己的 Refinery 实现零人工交付：CI 一绿即自动 squash 合入并删除已合并分支；定时任务兜底已绿的存量 PR。fork PR 与带禁用标签的 PR 不会被自动合入。
+
 ## CLI Quick Start / 统一 CLI 快速上手
 
 ```bash

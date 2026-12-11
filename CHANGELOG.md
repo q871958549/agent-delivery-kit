@@ -9,6 +9,9 @@ All notable releases of **agent-delivery-kit** are documented in this file.
 - **Render-and-Install Script (`packages/dsh-kit/scripts/install.ps1`)**: Renders `{{REPO_ROOT}}` / `{{GOVERNANCE_ROOT}}` / `{{RESOURCE_STATE_ROOT}}` / `{{TOOLS_ROOT}}` from `~/.config/dsh-kit/local.env.json` into `~/.dsh/skills`, with `-DryRun`, `-Check` SHA256 drift audit, timestamped backups and `-AsJson`.
 - **Skill Source Validator (`packages/dsh-kit/scripts/check-skills.mjs`)**: Zero-dependency front-matter / placeholder validation for template mode and rendered-install mode.
 
+### Changed
+- **Zero-Touch Auto-Merge Pipeline (`.github/workflows/refinery.yml`)**: The repository now dogfoods `packages/gitea-refinery-kit` against GitHub. A PR whose CI checks are all green is squash-merged and its branch deleted automatically (triggered by `workflow_run` on CI completion plus a 10-minute reconcile schedule). Fork PRs and PRs labeled `hotfix`/`do-not-merge`/`blocked`/`hold`/`wip`/`manual-merge` are excluded; the EF migration freeze gate still applies.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

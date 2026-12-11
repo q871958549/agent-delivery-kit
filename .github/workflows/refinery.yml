@@ -1,0 +1,59 @@
+name: PR Merge Refinery
+
+# Zero-touch delivery: every PR that passes CI is squash-merged and its branch
+# deleted automatically. This is the same refinery controller the kit ships in
+# packages/gitea-refinery-kit (--forge github), so the repository dogfoods its
+# own merge-train logic.
+#
+# Triggers:
+#   - workflow_run: fires as soon as the CI workflow finishes for a pull request
+#   - schedule:     every 10 minutes, catches PRs whose checks were already green
+#   - workflow_dispatch: manual one-shot reconciliation
+#
+# Safety rails:
+#   - only PRs of this repository (never forks)
+#   - only when every check is success (refinery's overallState gate)
+#   - labels hotfix / do-not-merge / blocked / hold / wip / manual-merge opt out
+#   - EF migration freeze gate (L2) applies before merging
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: pr-merge-refinery
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+jobs:
+  refinery:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Auto-merge green PRs (squash + delete merged branch)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node packages/gitea-refinery-kit/src/ci/han-linux-refinery.mjs \
+            --forge github \
+            --repo "${{ github.repository }}" \
+            --base main \
+            --json
