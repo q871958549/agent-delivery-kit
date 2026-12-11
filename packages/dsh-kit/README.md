@@ -64,6 +64,13 @@ dsh-kit/
 └── config/local.env.example.json
 ```
 
+## Verifying the auto-merge pipeline
+
+`.github/workflows/refinery.yml` squash-merges a green PR and deletes its head
+branch. To verify the wiring end-to-end, open a throwaway docs PR and watch the
+`PR Merge Refinery` run triggered by `workflow_run`: the PR must end up merged
+and its branch gone, without any manual merge click.
+
 ## Sanitization
 
 This package is public. It contains no workstation user paths, internal IPs, tokens, private project
