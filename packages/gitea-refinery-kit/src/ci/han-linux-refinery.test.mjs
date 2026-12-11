@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { DEFAULT_REQUIRED_CONTEXT } from '../gitea-pr.mjs'
 import {
   acquireLockFile,
+  resolveRequiredContext,
   runRefineryCycle,
   summarizeRefineryCandidates,
 } from './han-linux-refinery.mjs'
@@ -405,4 +406,15 @@ test('GitHub Multi-Forge 模式支持 dry-run 规划、live squash 合入与 /fi
   assert.ok(mergeCall)
   assert.equal(mergeCall.body.merge_method, 'squash')
   assert.equal(mergeCall.body.sha, HEAD_SHA_1)
+})
+
+test('resolveRequiredContext：GitHub 默认不限定上下文，Gitea/Forgejo 仍要求默认 context', () => {
+  assert.equal(resolveRequiredContext({ forgeType: 'github' }), '')
+  assert.equal(resolveRequiredContext({ envValue: 'ci / required', forgeType: 'github' }), 'ci / required')
+  assert.equal(
+    resolveRequiredContext({ flagValue: 'ci / explicit', envValue: 'ci / required', forgeType: 'github' }),
+    'ci / explicit',
+  )
+  assert.equal(resolveRequiredContext({ forgeType: 'gitea' }), DEFAULT_REQUIRED_CONTEXT)
+  assert.equal(resolveRequiredContext({ forgeType: 'forgejo' }), DEFAULT_REQUIRED_CONTEXT)
 })

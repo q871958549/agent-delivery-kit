@@ -702,6 +702,17 @@ function parseCliArgs(argv) {
   return flags
 }
 
+/**
+ * Resolve the CI context that must be green before auto-merge.
+ * GitHub repositories do not use the Gitea "required context" convention, so an
+ * unset context means "every check must be success" (overallState gate).
+ */
+export function resolveRequiredContext({ flagValue, envValue, forgeType } = {}) {
+  const explicit = String(flagValue || '').trim() || String(envValue || '').trim()
+  if (explicit) return explicit
+  return String(forgeType || '').trim().toLowerCase() === 'github' ? '' : DEFAULT_REQUIRED_CONTEXT
+}
+
 function sleep(ms) {
   return new Promise(r => setTimeout(r, ms))
 }
@@ -726,6 +737,7 @@ export async function runCli(argv = process.argv.slice(2), { env = process.env }
   --lock-file <path>             单实例互斥锁路径
   --interval-sec <60>            daemon 轮询间隔秒数
   --max-ticks <N>                daemon 最大循环次数（默认无限）
+  --required-context <name>      必需的 CI 检查上下文（GitHub forge 默认不限定，全部 check 通过才合入）
   --no-batch-merge               关闭 L0 批量合并列车，仅执行 FIFO 单合入
   --json                         以 JSON 格式输出轮次结果`)
     return 0
@@ -744,9 +756,11 @@ export async function runCli(argv = process.argv.slice(2), { env = process.env }
     resolveToken({ env, tokenFile: flags['token-file'] })
   const caCertPath = flags['ca-cert'] || env.GITEA_CA_CERT || ''
   const base = String(flags.base || env.HAN_REFINERY_BASE || 'master').trim()
-  const requiredContext = String(
-    flags['required-context'] || env.GITEA_REQUIRED_CONTEXT || DEFAULT_REQUIRED_CONTEXT,
-  ).trim()
+  const requiredContext = resolveRequiredContext({
+    flagValue: flags['required-context'],
+    envValue: env.GITEA_REQUIRED_CONTEXT,
+    forgeType: resolvedForge,
+  })
 
   const batchMergeEnv = String(env.HAN_REFINERY_BATCH_MERGE || '1').trim().toLowerCase()
   const batchMerge = flags['no-batch-merge'] ? false : !['0', 'false', 'no'].includes(batchMergeEnv)
