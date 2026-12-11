@@ -1,0 +1,36 @@
+# dsh-kit example: enable MCP servers used by the DSH skill suite.
+# Merge these entries into your own profile patch:
+#   ~/.dsh/profiles/<desktop|web>/cordis.patch.yml
+#
+# Paths below are examples. Replace <PYTHON> / <NODE> / <USER_HOME> with real paths.
+- id: mcp-manager
+  name: "@deepseek-ai/dsh-mcp-manager"
+  config:
+    servers:
+      cockpit:
+        transport: stdio
+        command: '<PYTHON>'
+        args: ['-u', '<USER_HOME>/.gemini/config/plugins/governance-cockpit/server/cockpit_mcp.py', '--stdio']
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+        enabled: true
+      desktop-launcher:
+        transport: stdio
+        command: '<PYTHON>'
+        args: ['-u', '<USER_HOME>/.gemini/config/plugins/desktop-launcher/server/desktop_mcp.py', '--stdio']
+        env:
+          PYTHONUTF8: '1'
+          PYTHONIOENCODING: 'utf-8'
+        enabled: true
+      playwright:
+        transport: stdio
+        command: '<NODE>'
+        args:
+          - '<USER_HOME>/.dsh/mcp-tools/playwright/node_modules/@playwright/mcp/cli.js'
+          - '--browser'
+          - 'chrome'
+          - '--headless'
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+        enabled: true

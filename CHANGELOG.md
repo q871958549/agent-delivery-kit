@@ -2,6 +2,13 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [Unreleased]
+
+### Added
+- **DSH Optimization Kit (`packages/dsh-kit`)**: Ported six Antigravity `run_workflow` multi-agent workflows into native DeepSeek Harness skills (`pr-conflict-triage`, `ci-failure-diagnose`, `pre-release-impact-audit`, `feature-kickoff-spec`, `prod-alert-triage`, `targeted-e2e-verify`). The workflows' `phase()/parallel()/agent()` fan-out is re-expressed with DSH `subagent` fan-out, `cockpit` MCP offload and `playwright` MCP visual checks, keeping the original JSON report contracts.
+- **Render-and-Install Script (`packages/dsh-kit/scripts/install.ps1`)**: Renders `{{REPO_ROOT}}` / `{{GOVERNANCE_ROOT}}` / `{{RESOURCE_STATE_ROOT}}` / `{{TOOLS_ROOT}}` from `~/.config/dsh-kit/local.env.json` into `~/.dsh/skills`, with `-DryRun`, `-Check` SHA256 drift audit, timestamped backups and `-AsJson`.
+- **Skill Source Validator (`packages/dsh-kit/scripts/check-skills.mjs`)**: Zero-dependency front-matter / placeholder validation for template mode and rendered-install mode.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added

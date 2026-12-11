@@ -1,0 +1,23 @@
+{
+  "name": "dsh-kit",
+  "version": "0.1.0",
+  "description": "Portable DeepSeek Harness (DSH) optimization kit: converts Antigravity run_workflow multi-agent workflows into native DSH skills (parallel subagents + MCP offload), plus a render-and-install script for ~/.dsh/skills.",
+  "license": "Apache-2.0",
+  "files": [
+    "README.md",
+    "package.json",
+    "skills/",
+    "examples/",
+    "scripts/"
+  ],
+  "scripts": {
+    "check:skills": "node scripts/check-skills.mjs",
+    "test": "node scripts/check-skills.mjs",
+    "test:install": "pwsh -NoProfile -NonInteractive -File scripts/test-install.ps1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/q871958549/agent-delivery-kit.git",
+    "directory": "packages/dsh-kit"
+  }
+}

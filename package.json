@@ -33,6 +33,8 @@
     "test:antigravity-kit": "npm --prefix packages/antigravity-kit test",
     "test:antigravity-kit:desktop": "npm --prefix packages/antigravity-kit run test:desktop-launcher",
     "test:antigravity-kit:install": "npm --prefix packages/antigravity-kit run test:install",
+    "test:dsh-kit": "npm --prefix packages/dsh-kit test",
+    "test:dsh-kit:install": "npm --prefix packages/dsh-kit run test:install",
     "test:cli": "node --test bin/agent-delivery.test.mjs",
     "test:refinery": "npm --prefix packages/gitea-refinery-kit test",
     "test:refinery:python": "npm --prefix packages/gitea-refinery-kit run test:python",
