@@ -345,6 +345,22 @@ export function createForgeClient({
       return sha
     },
 
+    async deleteBranch(branchName) {
+      const cleanBranch = String(branchName || '').trim()
+      if (!cleanBranch) {
+        throw new Error('分支名不能为空')
+      }
+      if (resolvedForge === 'github') {
+        const refPath = cleanBranch
+          .split('/')
+          .filter(Boolean)
+          .map(encodeURIComponent)
+          .join('/')
+        return requestJson('DELETE', `${repoPath}/git/refs/heads/${refPath}`)
+      }
+      return requestJson('DELETE', `${repoPath}/branches/${encodeURIComponent(cleanBranch)}`)
+    },
+
     async listPullRequestFiles(prNumber) {
       const n = Number(prNumber)
       if (!Number.isInteger(n) || n < 1) {

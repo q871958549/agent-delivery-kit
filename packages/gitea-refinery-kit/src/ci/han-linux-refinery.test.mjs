@@ -347,6 +347,9 @@ test('GitHub Multi-Forge 模式支持 dry-run 规划、live squash 合入与 /fi
     if (url.endsWith('/pulls/20/files')) {
       return { ok: true, status: 200, async text() { return JSON.stringify(pr20Files) } }
     }
+    if (url.includes('/git/refs/heads/') && init.method === 'DELETE') {
+      return { ok: true, status: 204, async text() { return '' } }
+    }
     if (url.endsWith('/pulls/20/merge') && init.method === 'PUT') {
       return { ok: true, status: 200, async text() { return JSON.stringify({ merged: true }) } }
     }

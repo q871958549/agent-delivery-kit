@@ -589,6 +589,18 @@ export async function runRefineryCycle({
                 })
           action = 'single_merged'
           actionReason = mRes?.already_merged ? 'already_merged' : 'single_ready_fifo'
+          if (
+            forgeClient?.forgeType === 'github' &&
+            deleteBranch &&
+            nextPr.headRefName &&
+            typeof forgeClient.deleteBranch === 'function'
+          ) {
+            try {
+              await forgeClient.deleteBranch(nextPr.headRefName)
+            } catch {
+              // 分支可能刚被删除或受保护：合入已成功，不阻断本轮
+            }
+          }
           mergedPrs = [
             {
               number: nextPr.number,
