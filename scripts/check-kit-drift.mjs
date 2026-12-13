@@ -17,7 +17,7 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
   },
   {
     rel: 'rules/quota-and-routing.md',
-    requiredSnippets: ['静音上下文自控', '严禁向用户输出“建议执行 `/compact`”'],
+    requiredSnippets: ['只分析时不修改、不推送', '发版需单独确认', '静音上下文自控', '严禁向用户输出“建议执行 `/compact`”'],
     forbiddenSnippets: [],
   },
   {
