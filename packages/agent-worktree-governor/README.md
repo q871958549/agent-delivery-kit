@@ -37,6 +37,24 @@ npm test
 npm run test:worktree
 ```
 
+## Stable script entry points
+
+Keep implementations under a standard prefix or in a subdirectory. A top-level
+`session-<action>.mjs` tool requires its matching `.test.mjs` suite. Both must
+be tracked regular files. The scanner reports these pairs in `verifiedEntrypoints`.
+
+When renaming a public command, preserve its original name with a relative
+symlink or a minimal launcher. Only a direct link to a tracked, regularly
+named sibling of the same file type qualifies. The accepted launcher forms
+are deliberately narrow, and the scanner never executes them.
+
+- Bash uses `#!/usr/bin/env bash` followed by `exec bash "$(dirname -- "$0")/dev-start.sh" "$@"`.
+- PowerShell sets $ErrorActionPreference to 'Stop' before forwarding with `& "$PSScriptRoot/dev-start.ps1" @args`.
+- ES modules use `import './check-example.mjs'` or `export * from './dev-example.mjs'`, with an optional Node shebang. The implementation must handle both CLI names when applicable.
+
+Broken links, extra statements and missing targets still count as violations.
+Check argument forwarding, exit codes and public imports when changing an entry point.
+
 ## Key Environment Variables / 关键环境变量
 
 | Variable | Description |

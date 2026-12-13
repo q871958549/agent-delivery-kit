@@ -13,7 +13,7 @@
  *   node scripts/check-repo-hygiene-ratchet.mjs --json
  */
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, readFileSync, readlinkSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -59,17 +59,62 @@ export function isNonStandardTopScript(relPath) {
   return !STANDARD_TOP_SCRIPT_RE.test(parts[1])
 }
 
+// A public entry point can survive a rename. Accept only a single, literal
+// forward to a tracked, conventionally named sibling. Never run project code.
+const FORWARDERS = {
+  sh: /^#!\/usr\/bin\/env bash\nexec bash "\$\(dirname -- "\$0"\)\/([a-zA-Z0-9.-]+\.sh)" "\$@"$/,
+  ps1: /^\$ErrorActionPreference = 'Stop'\n& "\$PSScriptRoot\/([a-zA-Z0-9.-]+\.ps1)" @args$/,
+  mjs: /^(?:#!\/usr\/bin\/env node\n)?(?:import|export \* from) '\.\/([a-zA-Z0-9.-]+\.mjs)';?$/,
+}
+
+function recognizedEntry(root, rel, modes) {
+  const name = rel.slice('scripts/'.length)
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9.-]*\.(sh|ps1|mjs|py)$/.test(name)) return null
+  const regular = (file) =>
+    /^100(?:644|755)$/.test(modes.get(file)) && lstatSync(join(root, file), { throwIfNoEntry: false })?.isFile()
+  const absolute = join(root, rel)
+  try {
+    if (!lstatSync(join(root, 'scripts')).isDirectory()) return null
+    // Session lifecycle tools are a named family. Require the executable
+    // and its colocated regression suite together, including on Windows.
+    const session = name.match(/^(session-[a-z0-9]+(?:-[a-z0-9]+)*)(?:\.test)?\.mjs$/)
+    if (session) {
+      const stem = 'scripts/' + session[1]
+      if (regular(stem + '.mjs') && regular(stem + '.test.mjs')) return { path: rel, kind: 'session' }
+    }
+    const ext = name.split('.').pop()
+    const info = lstatSync(absolute)
+    let target
+    if (modes.get(rel) === '120000' && info.isSymbolicLink()) {
+      target = readlinkSync(absolute)
+    } else if (FORWARDERS[ext] && info.size <= 256 && regular(rel)) {
+      const text = readFileSync(absolute, 'utf8').replaceAll('\r\n', '\n').replace(/\n$/, '')
+      target = FORWARDERS[ext].exec(text)?.[1]
+    }
+    if (!target || !/^[a-zA-Z0-9][a-zA-Z0-9.-]+$/.test(target) || !target.endsWith('.' + ext)) return null
+    const destination = 'scripts/' + target
+    if (isNonStandardTopScript(destination) || !regular(destination)) return null
+    return { path: rel, kind: 'forwarder', target: destination }
+  } catch {
+    return null // Missing, inaccessible or changing entries still fail the ordinary check.
+  }
+}
+
 export function collectRepoHygieneSnapshot(repoRoot = REPO_ROOT) {
-  const out = execFileSync('git', ['ls-files', 'docs', 'scripts'], {
+  const out = execFileSync('git', ['ls-files', '--stage', '-z', '--', 'docs', 'scripts'], {
     cwd: repoRoot,
     encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
   })
-  const tracked = out
-    .split(/\r?\n/)
-    .map((s) => normalizePath(s.trim()))
-    .filter(Boolean)
-    .sort()
-
+  const modes = new Map()
+  for (const record of out.split('\0')) {
+    if (!record) continue
+    const split = record.indexOf('\t')
+    const [mode, , stage] = record.slice(0, split).split(' ')
+    modes.set(normalizePath(record.slice(split + 1)), stage === '0' ? mode : 'unmerged')
+  }
+  const tracked = [...modes.keys()].sort()
+  const verifiedEntrypoints = []
   const docsRootFiles = []
   const adhocRootDocs = []
   const restrictedBinaries = []
@@ -95,7 +140,9 @@ export function collectRepoHygieneSnapshot(repoRoot = REPO_ROOT) {
       if (parts.length === 2) {
         topScripts.push(rel)
         if (isNonStandardTopScript(rel)) {
-          nonStandardTopScripts.push(rel)
+          const entry = recognizedEntry(repoRoot, rel, modes)
+          if (entry) verifiedEntrypoints.push(entry)
+          else nonStandardTopScripts.push(rel)
         }
       }
     }
@@ -107,6 +154,7 @@ export function collectRepoHygieneSnapshot(repoRoot = REPO_ROOT) {
     restrictedBinaries: restrictedBinaries.sort(),
     topScriptsCount: topScripts.length,
     nonStandardTopScripts: nonStandardTopScripts.sort(),
+    verifiedEntrypoints,
   }
 }
 
