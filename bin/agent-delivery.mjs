@@ -472,7 +472,7 @@ export function runCli(argv = process.argv.slice(2)) {
 
   const subcommand = argv[0]
   if (subcommand === 'clients') {
-    const setup = path.resolve(__dirname, '../scripts/client-setup.py')
+    const setup = path.resolve(__dirname, '../scripts/sync-clients.py')
     const python = process.platform === 'win32' ? 'python' : 'python3'
     const result = spawnSync(python, [setup, ...argv.slice(1)], { stdio: 'inherit' })
     if (result.error) throw result.error
