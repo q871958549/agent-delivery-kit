@@ -6,7 +6,7 @@
 //   agent-delivery risk   --base <ref> [--repo <path>] [--head HEAD] [--json]
 
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -442,6 +442,7 @@ function renderHelp() {
 
 Usage:
   agent-delivery doctor [--repo <path>] [--json]
+  agent-delivery clients [--client both|antigravity|codex] [--profile personal|enterprise] [--skills] [--probe] [--apply]
   agent-delivery init   [--target <dir>] [--profile <mcp|github|gitea|forgejo|blue-green|all>] [--force] [--json]
   agent-delivery risk   --base <ref> [--repo <path>] [--head <ref>] [--json]
 
@@ -470,8 +471,15 @@ export function runCli(argv = process.argv.slice(2)) {
   }
 
   const subcommand = argv[0]
+  if (subcommand === 'clients') {
+    const setup = path.resolve(__dirname, '../scripts/client-setup.py')
+    const python = process.platform === 'win32' ? 'python' : 'python3'
+    const result = spawnSync(python, [setup, ...argv.slice(1)], { stdio: 'inherit' })
+    if (result.error) throw result.error
+    return result.status ?? 1
+  }
   if (!['doctor', 'init', 'risk'].includes(subcommand)) {
-    throw new Error(`未知子命令: ${subcommand}（可用: doctor, init, risk）`)
+    throw new Error(`未知子命令: ${subcommand}（可用: doctor, init, risk, clients）`)
   }
 
   let repoRoot = process.cwd()
@@ -543,7 +551,12 @@ export function runCli(argv = process.argv.slice(2)) {
   return res.autoDeployEligible ? 0 : 2
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+const isDirectCli =
+  Boolean(process.argv[1]) &&
+  (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) ||
+    (existsSync(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)))
+
+if (isDirectCli) {
   try {
     process.exitCode = runCli()
   } catch (err) {

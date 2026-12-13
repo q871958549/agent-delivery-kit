@@ -139,3 +139,25 @@ npm run test:autopilot
 - Release history: [`CHANGELOG.md`](CHANGELOG.md)
 - Security & contributing: [`SECURITY.md`](SECURITY.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md)
 - Licensed under the [Apache License 2.0](LICENSE)
+
+## Local Codex and Antigravity
+
+After installing the Antigravity kit, run the following from a trusted checkout.
+This opt-in bridge requires Python 3.11+ and Node. It does not contact a model.
+
+```sh
+node bin/agent-delivery.mjs clients --skills --probe
+node bin/agent-delivery.mjs clients --skills --probe --apply
+node bin/agent-delivery.mjs clients --skills --probe
+```
+
+The first invocation previews drift (exit 2). Use `--profile personal` or
+`--profile enterprise` if a legacy configuration has no profile. The installer
+moves legacy threshold names to their Tokens equivalents, refuses conflicting
+values, reports unknown keys and saves local backups. It registers the checkout's
+read-only server in Codex TOML and Antigravity plugin JSON. Keep the checkout at
+that location. Use `--client codex` or `--client antigravity` for just one client.
+The optional skills provide resume, diagnosis and delivery checklists. Keep project
+rules in the repository root AGENTS.md. Keep permissions and live task data local.
+Verify native discovery in both clients as well as the independent stdio probe.
+The generic `init --profile mcp` scaffold remains separate.

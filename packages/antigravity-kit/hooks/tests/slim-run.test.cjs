@@ -7,6 +7,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+// Hook tests must not inherit the developer's live thresholds or disabled hooks.
+process.env.ANTIGRAVITY_KIT_CONFIG = path.resolve(__dirname, '../../config/local.env.example.json');
+
 const { stripAnsi, collapseSpamLines, buildSlimDigest } = require('../slim-run.cjs');
 
 const SLIM_SCRIPT = path.resolve(__dirname, '../slim-run.cjs');
