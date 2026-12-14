@@ -44,6 +44,14 @@ const DEFAULT_CONFIG = Object.freeze({
   mcpCircuitBreaker: {
     cooldownMinutes: 30,
   },
+  quotaControl: Object.freeze({
+    watermarkPath: '',
+    creditLedgerPath: '',
+    elevatedReadThreshold: 4,
+    elevatedBurstThreshold: 5,
+    elevatedSearchThreshold: 3,
+    creditFallbackThresholdUsd: 95,
+  }),
   disabledHooks: Object.freeze([]),
   commandSlimming: Object.freeze({
     enabled: false,
@@ -118,6 +126,38 @@ function deepMergeConfig(base, override) {
         ? override.mcpCircuitBreaker
         : {}),
     },
+    quotaControl: (() => {
+      const rawQuota =
+        override && override.quotaControl && typeof override.quotaControl === 'object'
+          ? override.quotaControl
+          : {};
+      const pickPosInt = (val, fallback) =>
+        Number.isFinite(Number(val)) && Number(val) > 0 ? Math.floor(Number(val)) : fallback;
+      const pickPosNum = (val, fallback) =>
+        Number.isFinite(Number(val)) && Number(val) > 0 ? Number(val) : fallback;
+      return {
+        watermarkPath: expandHome(
+          Object.prototype.hasOwnProperty.call(rawQuota, 'watermarkPath')
+            ? rawQuota.watermarkPath
+            : base.quotaControl.watermarkPath
+        ),
+        creditLedgerPath: expandHome(
+          Object.prototype.hasOwnProperty.call(rawQuota, 'creditLedgerPath')
+            ? rawQuota.creditLedgerPath
+            : base.quotaControl.creditLedgerPath
+        ),
+        elevatedReadThreshold: pickPosInt(rawQuota.elevatedReadThreshold, base.quotaControl.elevatedReadThreshold),
+        elevatedBurstThreshold: pickPosInt(rawQuota.elevatedBurstThreshold, base.quotaControl.elevatedBurstThreshold),
+        elevatedSearchThreshold: pickPosInt(
+          rawQuota.elevatedSearchThreshold,
+          base.quotaControl.elevatedSearchThreshold
+        ),
+        creditFallbackThresholdUsd: pickPosNum(
+          rawQuota.creditFallbackThresholdUsd,
+          base.quotaControl.creditFallbackThresholdUsd
+        ),
+      };
+    })(),
     disabledHooks: Array.from(
       new Set(
         (Array.isArray(override && override.disabledHooks) ? override.disabledHooks : base.disabledHooks)

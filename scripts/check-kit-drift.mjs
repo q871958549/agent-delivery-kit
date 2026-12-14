@@ -25,6 +25,43 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
     requiredSnippets: ['严禁向用户输出', '静音'],
     forbiddenSnippets: ['建议顺手执行 /compact', '建议执行 /compact'],
   },
+  {
+    rel: 'hooks.json',
+    requiredSnippets: [
+      'pre-subagent-model-guard.cjs',
+      'pre-read-flood-guard.cjs',
+      'pre-command-bloat-guard.cjs',
+      'swarm',
+    ],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'hooks/pre-subagent-model-guard.cjs',
+    requiredSnippets: ['swarm', 'overwrite'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'hooks/pre-read-flood-guard.cjs',
+    requiredSnippets: ['elevatedReadThreshold'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'hooks/pre-command-bloat-guard.cjs',
+    requiredSnippets: ['elevatedBurstThreshold', 'slim-run.cjs'],
+    forbiddenSnippets: [],
+  },
+])
+
+const REQUIRED_ENTERPRISE_MIRROR_RELS = Object.freeze([
+  'rules/communication-style.md',
+  'rules/quota-and-routing.md',
+  'hooks.json',
+  'hooks/habit-coach.cjs',
+  'hooks/pre-subagent-model-guard.cjs',
+  'hooks/pre-read-flood-guard.cjs',
+  'hooks/pre-command-bloat-guard.cjs',
+  'hooks/mcp-circuit-breaker.cjs',
+  'hooks/guard-secrets.cjs',
 ])
 
 export function normalizeLf(text) {
@@ -237,14 +274,16 @@ function resolveInsideRoot(rootDir, relPath) {
 function checkEnterpriseMirrors(kitRoot, driftSyncCfg, homeDir) {
   const mirrors = Array.isArray(driftSyncCfg?.mirrors) ? driftSyncCfg.mirrors : []
   const results = []
+  const registeredRels = new Set()
   let alignedCount = 0
   let driftedCount = 0
 
   for (const mirror of mirrors) {
     const id = String(mirror?.id || mirror?.kitRel || 'unnamed')
     const mode = String(mirror?.mode || '')
-    const kitRel = String(mirror?.kitRel || '')
+    const kitRel = String(mirror?.kitRel || '').trim()
     const localPath = expandHome(mirror?.localPath, homeDir)
+    if (kitRel) registeredRels.add(kitRel)
 
     if (!kitRel || !localPath || (mode !== 'exact' && mode !== 'invariants')) {
       driftedCount += 1
@@ -302,12 +341,16 @@ function checkEnterpriseMirrors(kitRoot, driftSyncCfg, homeDir) {
     }
   }
 
+  const missingRequiredMirrors = REQUIRED_ENTERPRISE_MIRROR_RELS.filter((rel) => !registeredRels.has(rel))
+  const hasDrift = driftedCount > 0 || missingRequiredMirrors.length > 0
+
   return {
     enabled: true,
-    status: driftedCount === 0 ? 'aligned' : 'drifted',
+    status: hasDrift ? 'drifted' : 'aligned',
     total: results.length,
     aligned: alignedCount,
     drifted: driftedCount,
+    missingRequiredMirrors,
     mirrors: results,
   }
 }
@@ -522,7 +565,7 @@ function main() {
     }
     if (report.enterpriseMirrors.enabled) {
       console.log(
-        `  enterpriseMirrors: ${report.enterpriseMirrors.aligned}/${report.enterpriseMirrors.total} aligned, drifted=${report.enterpriseMirrors.drifted}`,
+        `  enterpriseMirrors: ${report.enterpriseMirrors.aligned}/${report.enterpriseMirrors.total} aligned, drifted=${report.enterpriseMirrors.drifted}, missingRequired=${(report.enterpriseMirrors.missingRequiredMirrors || []).length}`,
       )
     }
     if (report.error) {

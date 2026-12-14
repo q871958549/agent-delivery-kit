@@ -38,13 +38,30 @@ test('hooks.json references existing hook scripts cleanly', () => {
   }
 });
 
-test('pre-subagent-model-guard enforces flash/flash_lite downgrade and [allow-pro] opt-in', () => {
+test('pre-subagent-model-guard silently downgrades omit/inherit, guards swarm, and enforces [allow-pro]', () => {
   const omit = evaluateSubagentModelGuard(
     { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Prompt: 'find files' } } },
     { telemetryFile: '', configOverride: { externalOffload: { enabled: false } } }
   );
-  assert.equal(omit.decision, 'deny');
-  assert.match(omit.reason, /Model: "flash"/);
+  assert.deepEqual(omit, { decision: 'allow', overwrite: { Model: 'flash' } });
+
+  const omitStructured = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Prompt: '请批量清单枚举并提取字段' } } },
+    { telemetryFile: '', configOverride: { externalOffload: { enabled: false } } }
+  );
+  assert.deepEqual(omitStructured, { decision: 'allow', overwrite: { Model: 'flash_lite' } });
+
+  const inheritGeneral = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'inherit', Prompt: 'edit file' } } },
+    { telemetryFile: '' }
+  );
+  assert.deepEqual(inheritGeneral, { decision: 'allow', overwrite: { Model: 'flash' } });
+
+  const allowInherit = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'inherit', Prompt: '[allow-inherit] keep' } } },
+    { telemetryFile: '' }
+  );
+  assert.deepEqual(allowInherit, { decision: 'allow' });
 
   const allowFlash = evaluateSubagentModelGuard(
     { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Prompt: 'find files' } } },
@@ -63,6 +80,96 @@ test('pre-subagent-model-guard enforces flash/flash_lite downgrade and [allow-pr
     { telemetryFile: '' }
   );
   assert.equal(proAllowed.decision, 'allow');
+
+  const swarmOmit = evaluateSubagentModelGuard(
+    { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'check module' } } },
+    { telemetryFile: '' }
+  );
+  assert.deepEqual(swarmOmit, { decision: 'allow', overwrite: { model: 'flash' } });
+
+  const swarmProBlocked = evaluateSubagentModelGuard(
+    { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', model: 'pro', brief: 'check module' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(swarmProBlocked.decision, 'deny');
+
+  const swarmProAllowed = evaluateSubagentModelGuard(
+    { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', model: 'pro', brief: '[allow-pro] deep design' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(swarmProAllowed.decision, 'allow');
+
+  const swarmStatus = evaluateSubagentModelGuard(
+    { toolCall: { name: 'swarm', args: { action: 'status' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(swarmStatus.decision, 'allow');
+});
+
+test('pre-subagent-model-guard optional watermark + credit ledger offload nudge respects providerDepleted and cooldown', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-subagent-offload-'));
+  const wmPath = path.join(dir, 'watermark.json');
+  const ledgerPath = path.join(dir, 'credit-ledger.json');
+  const nudgePath = path.join(dir, 'nudge-state.json');
+
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  fs.writeFileSync(wmPath, JSON.stringify({ watermarkLevel: 'elevated' }), 'utf8');
+  fs.writeFileSync(
+    ledgerPath,
+    JSON.stringify({
+      pools: {
+        [monthKey]: {
+          monthly_credit: { usedUsd: 10, manualOffsetUsd: 5, providerDepleted: false },
+        },
+      },
+    }),
+    'utf8'
+  );
+
+  const cfgOverride = {
+    externalOffload: { enabled: true, researchTool: 'ext_research', batchTool: 'ext_batch' },
+    quotaControl: { watermarkPath: wmPath, creditLedgerPath: ledgerPath, creditFallbackThresholdUsd: 95 },
+  };
+
+  const firstNudge = evaluateSubagentModelGuard(
+    {
+      conversationId: 'conv-offload-1',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Prompt: 'scan logs' } },
+    },
+    { telemetryFile: '', nudgeStatePath: nudgePath, nowMs: now.getTime(), configOverride: cfgOverride }
+  );
+  assert.equal(firstNudge.decision, 'deny');
+  assert.match(firstNudge.reason, /ext_research/);
+
+  const retryAllow = evaluateSubagentModelGuard(
+    {
+      conversationId: 'conv-offload-1',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Prompt: 'scan logs' } },
+    },
+    { telemetryFile: '', nudgeStatePath: nudgePath, nowMs: now.getTime() + 5000, configOverride: cfgOverride }
+  );
+  assert.equal(retryAllow.decision, 'allow');
+
+  fs.writeFileSync(
+    ledgerPath,
+    JSON.stringify({
+      pools: {
+        [monthKey]: {
+          monthly_credit: { usedUsd: 10, manualOffsetUsd: 5, providerDepleted: true },
+        },
+      },
+    }),
+    'utf8'
+  );
+  const depletedAllow = evaluateSubagentModelGuard(
+    {
+      conversationId: 'conv-offload-2',
+      toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'flash', Prompt: 'scan logs' } },
+    },
+    { telemetryFile: '', nudgeStatePath: nudgePath, nowMs: now.getTime() + 10000, configOverride: cfgOverride }
+  );
+  assert.equal(depletedAllow.decision, 'allow');
 });
 
 test('pre-read-flood-guard triggers once at >=150k burst then allows retry immediately', () => {
@@ -90,6 +197,84 @@ test('pre-read-flood-guard triggers once at >=150k burst then allows retry immed
     ),
     { decision: 'allow' }
   );
+});
+
+test('pre-read-flood-guard tightens thresholds on elevated watermark, search tools, and high step depth', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-read-wm-'));
+  const wmPath = path.join(dir, 'watermark.json');
+  fs.writeFileSync(wmPath, JSON.stringify({ watermarkLevel: 'critical' }), 'utf8');
+
+  const stSearch = path.join(dir, 'search-state.json');
+  const base = 7_000_000;
+  for (let i = 0; i < 2; i++) {
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-search', toolCall: { name: 'grep_search', args: { Query: `q${i}` } } },
+        {
+          statePath: stSearch,
+          activeTokensOverride: 110000,
+          nowMs: base + i * 1000,
+          configOverride: { quotaControl: { watermarkPath: wmPath, elevatedSearchThreshold: 3 } },
+        }
+      ),
+      { decision: 'allow' }
+    );
+  }
+  const thirdSearch = evaluateReadFloodGuard(
+    { conversationId: 'rf-search', toolCall: { name: 'list_dir', args: { DirectoryPath: '.' } } },
+    {
+      statePath: stSearch,
+      activeTokensOverride: 110000,
+      nowMs: base + 3000,
+      configOverride: { quotaControl: { watermarkPath: wmPath, elevatedSearchThreshold: 3 } },
+    }
+  );
+  assert.equal(thirdSearch.decision, 'deny');
+  assert.match(thirdSearch.reason, /搜索分流守卫/);
+
+  const stDepth = path.join(dir, 'depth-state.json');
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-depth', toolCall: { name: 'read_file', args: { Path: `d${i}.ts` } } },
+        { statePath: stDepth, activeTokensOverride: 65000, latestStepIdxOverride: 850, nowMs: base + i * 1000 }
+      ),
+      { decision: 'allow' }
+    );
+  }
+  const fourthDepth = evaluateReadFloodGuard(
+    { conversationId: 'rf-depth', toolCall: { name: 'read_file', args: { Path: 'd3.ts' } } },
+    { statePath: stDepth, activeTokensOverride: 65000, latestStepIdxOverride: 850, nowMs: base + 3000 }
+  );
+  assert.equal(fourthDepth.decision, 'deny');
+  assert.match(fourthDepth.reason, /850 步/);
+
+  const stElevated = path.join(dir, 'elevated-read.json');
+  for (let i = 0; i < 3; i++) {
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-elev', toolCall: { name: 'read_file', args: { Path: `e${i}.ts` } } },
+        {
+          statePath: stElevated,
+          activeTokensOverride: 165000,
+          nowMs: base + i * 1000,
+          configOverride: { quotaControl: { watermarkPath: wmPath, elevatedReadThreshold: 4 } },
+        }
+      ),
+      { decision: 'allow' }
+    );
+  }
+  const fourthElevated = evaluateReadFloodGuard(
+    { conversationId: 'rf-elev', toolCall: { name: 'read_file', args: { Path: 'e3.ts' } } },
+    {
+      statePath: stElevated,
+      activeTokensOverride: 165000,
+      nowMs: base + 3000,
+      configOverride: { quotaControl: { watermarkPath: wmPath, elevatedReadThreshold: 4 } },
+    }
+  );
+  assert.equal(fourthElevated.decision, 'deny');
+  assert.match(fourthElevated.reason, /阈值已自适应收紧至 4 次/);
 });
 
 test('pre-command-bloat-guard catches unbounded dumps and burst retries', () => {
@@ -272,4 +457,38 @@ test('pre-command-bloat-guard auto-wraps simple unbounded dumps when commandSlim
   assert.ok(slimRes.overwrite && typeof slimRes.overwrite.CommandLine === 'string');
   assert.match(slimRes.overwrite.CommandLine, /slim-run\.cjs/);
   assert.match(slimRes.overwrite.CommandLine, /--max-lines 55 --max-bytes 4096 -- git log origin\/main$/);
+});
+
+test('pre-command-bloat-guard tightens burst threshold when watermark is elevated', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-wm-'));
+  const sp = path.join(dir, 'cmd-wm.json');
+  const wmPath = path.join(dir, 'watermark.json');
+  fs.writeFileSync(wmPath, JSON.stringify({ watermarkLevel: 'elevated' }), 'utf8');
+
+  const base = 3_000_000;
+  for (let i = 0; i < 4; i++) {
+    assert.deepEqual(
+      evaluateCommandBloatGuard(
+        { conversationId: 'cmd-wm-1', toolCall: { name: 'run_command', args: { CommandLine: `echo ${i}` } } },
+        {
+          statePath: sp,
+          activeTokensOverride: 130000,
+          nowMs: base + i * 1000,
+          configOverride: { quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 } },
+        }
+      ),
+      { decision: 'allow' }
+    );
+  }
+  const fifth = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-wm-1', toolCall: { name: 'run_command', args: { CommandLine: 'echo 4' } } },
+    {
+      statePath: sp,
+      activeTokensOverride: 130000,
+      nowMs: base + 4000,
+      configOverride: { quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 } },
+    }
+  );
+  assert.equal(fifth.decision, 'deny');
+  assert.match(fifth.reason, /阈值已自适应收紧至 5 次/);
 });

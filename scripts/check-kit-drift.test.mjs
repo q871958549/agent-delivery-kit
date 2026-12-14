@@ -113,6 +113,19 @@ test('enterprise 模式校验 exact 与 invariants 镜像规则并支持自定�
     const baseStyle = readFileSync(path.join(kit, 'rules', 'communication-style.md'), 'utf8')
     writeFileSync(invDst, `${baseStyle}\n\n## 企业扩展段落\n保留内部规范。\n`, 'utf8')
 
+    const extraRels = [
+      ['hooks.json', 'hooks.json'],
+      ['hooks/habit-coach.cjs', 'habit-coach.cjs'],
+      ['hooks/pre-subagent-model-guard.cjs', 'pre-subagent-model-guard.cjs'],
+      ['hooks/pre-read-flood-guard.cjs', 'pre-read-flood-guard.cjs'],
+      ['hooks/pre-command-bloat-guard.cjs', 'pre-command-bloat-guard.cjs'],
+      ['hooks/mcp-circuit-breaker.cjs', 'mcp-circuit-breaker.cjs'],
+      ['hooks/guard-secrets.cjs', 'guard-secrets.cjs'],
+    ]
+    for (const [srcRel, dstName] of extraRels) {
+      cpSync(path.join(kit, srcRel), path.join(entDir, dstName))
+    }
+
     writeFileSync(
       configPath,
       JSON.stringify(
@@ -135,6 +148,12 @@ test('enterprise 模式校验 exact 与 invariants 镜像规则并支持自定�
                 requiredSnippets: ['≤ 25 字', '行动信号置顶', '≤ 180 字', '禁括号套娃'],
                 forbiddenSnippets: ['建议执行 /compact'],
               },
+              ...extraRels.map(([kitRel, dstName]) => ({
+                id: dstName,
+                kitRel,
+                localPath: `~/custom-plugin/${dstName}`,
+                mode: 'exact',
+              })),
             ],
           },
         },
@@ -147,7 +166,8 @@ test('enterprise 模式校验 exact 与 invariants 镜像规则并支持自定�
     const aligned = runKitDriftCheck({ repoRoot: repo, kitRoot: kit, configPath, homeDir })
     assert.equal(aligned.status, 'aligned')
     assert.equal(aligned.exitCode, 0)
-    assert.equal(aligned.enterpriseMirrors.aligned, 2)
+    assert.equal(aligned.enterpriseMirrors.aligned, 9)
+    assert.deepEqual(aligned.enterpriseMirrors.missingRequiredMirrors, [])
 
     // 破坏不变量并命中禁止片段 -> 必须报 drifted (exit 2)
     writeFileSync(invDst, '# stripped\n建议执行 /compact\n', 'utf8')
@@ -168,6 +188,58 @@ test('enterprise 模式校验 exact 与 invariants 镜像规则并支持自定�
     assert.equal(missingMirror.enterpriseMirrors.drifted, 2)
     const missingExact = missingMirror.enterpriseMirrors.mirrors.find((m) => m.id === 'exact-routing')
     assert.equal(missingExact.reason, 'missing_local_file')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('enterprise 模式缺少必需镜像（REQUIRED_ENTERPRISE_MIRROR_RELS）直接判 drifted', () => {
+  const { dir, repo, kit } = createTempKitCopy()
+  const homeDir = path.join(dir, 'userhome')
+  const entDir = path.join(homeDir, 'custom-plugin')
+  const configPath = path.join(dir, 'local.env.json')
+  try {
+    mkdirSync(entDir, { recursive: true })
+    cpSync(path.join(kit, 'rules', 'quota-and-routing.md'), path.join(entDir, 'quota-and-routing.md'))
+    cpSync(path.join(kit, 'rules', 'communication-style.md'), path.join(entDir, 'communication-style.md'))
+
+    writeFileSync(
+      configPath,
+      JSON.stringify(
+        {
+          profile: 'enterprise',
+          driftSync: {
+            enabled: true,
+            mirrors: [
+              {
+                id: 'exact-routing',
+                kitRel: 'rules/quota-and-routing.md',
+                localPath: '~/custom-plugin/quota-and-routing.md',
+                mode: 'exact',
+              },
+              {
+                id: 'style-invariants',
+                kitRel: 'rules/communication-style.md',
+                localPath: '~/custom-plugin/communication-style.md',
+                mode: 'exact',
+              },
+            ],
+          },
+        },
+        null,
+        2,
+      ),
+      'utf8',
+    )
+
+    const res = runKitDriftCheck({ repoRoot: repo, kitRoot: kit, configPath, homeDir })
+    assert.equal(res.status, 'drifted')
+    assert.equal(res.exitCode, 2)
+    assert.equal(res.enterpriseMirrors.status, 'drifted')
+    assert.ok(res.enterpriseMirrors.missingRequiredMirrors.includes('hooks.json'))
+    assert.ok(res.enterpriseMirrors.missingRequiredMirrors.includes('hooks/pre-subagent-model-guard.cjs'))
+    assert.ok(res.enterpriseMirrors.missingRequiredMirrors.includes('hooks/guard-secrets.cjs'))
+    assert.equal(res.enterpriseMirrors.missingRequiredMirrors.length, 7)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

@@ -4,8 +4,10 @@
  *
  * 规则：
  *   - 自动化/子代理会话立即放行；
- *   - Rule A（>=100k tokens）：无限界符的大输出转储（Get-Content/gc/cat/type/git diff/git log）一次性劝导，重试秒放行；
- *   - Rule B（>=120k tokens）：180 秒内连续 >=8 次 run_command 一次性劝导改走精准校验或子代理，重试秒放行；
+ *   - Rule A（>=100k tokens）：无限界符的大输出转储（Get-Content/gc/cat/type/git diff/git log）：
+ *     若启用 commandSlimming 则自动包裹 slim-run.cjs 截断归档；否则一次性劝导，重试秒放行；
+ *   - Rule B（>=120k tokens）：180 秒内连续 >=8 次（elevated/critical 水位收紧至 elevatedBurstThreshold）run_command
+ *     一次性劝导改走精准校验或子代理，重试秒放行；
  *   - 100% fail-open。
  */
 const fs = require('node:fs');
@@ -18,6 +20,7 @@ const SAFE_UNQUOTED_TOKEN_RE = /^[A-Za-z0-9_./:~=,@+-]+$/;
 
 const BURST_WINDOW_MS = 180 * 1000;
 const BURST_THRESHOLD = 8;
+const ELEVATED_BURST_THRESHOLD = 5;
 const COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_TRACKED_CONVS = 40;
 
@@ -29,6 +32,12 @@ function readJsonSafe(filePath) {
   } catch {
     return {};
   }
+}
+
+function readWatermarkLevel(watermarkPath) {
+  if (!watermarkPath) return 'normal';
+  const parsed = readJsonSafe(watermarkPath);
+  return String((parsed && parsed.watermarkLevel) || 'normal').trim().toLowerCase() || 'normal';
 }
 
 function writeStateSafe(statePath, state) {
@@ -107,6 +116,12 @@ function evaluateCommandBloatGuard(event, options = {}) {
     const dumpTokens = Number(cfg.contextThresholds.cmdDumpTokens) || 100000;
     const burstTokens = Number(cfg.contextThresholds.cmdBurstTokens) || 120000;
 
+    const quotaCfg = cfg.quotaControl || {};
+    const elevatedBurstThreshold =
+      Number.isFinite(Number(quotaCfg.elevatedBurstThreshold)) && Number(quotaCfg.elevatedBurstThreshold) > 0
+        ? Math.floor(Number(quotaCfg.elevatedBurstThreshold))
+        : ELEVATED_BURST_THRESHOLD;
+
     const activeTokens = Number.isFinite(Number(options.activeTokensOverride))
       ? Number(options.activeTokensOverride)
       : inspectTranscriptTail(event.transcriptPath, event.initialNumSteps).activeTokens;
@@ -134,9 +149,19 @@ function evaluateCommandBloatGuard(event, options = {}) {
       : [];
     recentCmds.push(nowMs);
 
+    const watermarkPath = Object.prototype.hasOwnProperty.call(options, 'watermarkPath')
+      ? options.watermarkPath
+      : quotaCfg.watermarkPath;
+    const watermarkLevel =
+      options.watermarkLevelOverride !== undefined
+        ? String(options.watermarkLevelOverride).trim().toLowerCase() || 'normal'
+        : readWatermarkLevel(watermarkPath);
+    const isHighWatermark = watermarkLevel === 'elevated' || watermarkLevel === 'critical';
+    const effectiveBurstThreshold = isHighWatermark ? elevatedBurstThreshold : BURST_THRESHOLD;
+
     const cooldownReady = nowMs - lastNudgeMs >= COOLDOWN_MS;
     const hitDump = activeTokens >= dumpTokens && isUnboundedDumpCommand(cmdLine);
-    const hitBurst = activeTokens >= burstTokens && recentCmds.length >= BURST_THRESHOLD;
+    const hitBurst = activeTokens >= burstTokens && recentCmds.length >= effectiveBurstThreshold;
 
     if (hitDump && cfg.commandSlimming && cfg.commandSlimming.enabled === true) {
       const wrappedCmd = buildSlimWrappedCommand(cmdLine, cfg);
@@ -173,13 +198,16 @@ function evaluateCommandBloatGuard(event, options = {}) {
           reason: `[命令冗余回灌守卫] 主会话活跃上下文已达 ~${approxK}k tokens，正执行未限行的 Get-Content / cat / git diff / git log 转储。请加 -Tail/-Head/--stat/-n 参数限行${offloadTxt}；确需完整输出直接重试本调用即可放行（10 分钟冷却）。`,
         };
       }
+      const wmNote = isHighWatermark
+        ? `（当前额度水位=${watermarkLevel}，阈值已自适应收紧至 ${effectiveBurstThreshold} 次）`
+        : '';
       const workerTxt =
         ext.enabled && (ext.workerTool || ext.batchTool)
           ? `或通过 \`${ext.workerTool || ext.batchTool}\` 外包执行`
           : '或通过 `invoke_subagent(..., Model="flash")` 批量收口';
       return {
         decision: 'deny',
-        reason: `[高频命令回灌守卫] 主会话活跃上下文已达 ~${approxK}k tokens，且近 3 分钟已连续运行 ${recentCmds.length} 次 run_command。请改用合并脚本/增量校验${verifyHint}${workerTxt}；确需继续直接重试本调用即可放行（10 分钟冷却）。`,
+        reason: `[高频命令回灌守卫] 主会话活跃上下文已达 ~${approxK}k tokens，且近 3 分钟已连续运行 ${recentCmds.length} 次 run_command${wmNote}。请改用合并脚本/增量校验${verifyHint}${workerTxt}；确需继续直接重试本调用即可放行（10 分钟冷却）。`,
       };
     }
 
@@ -210,7 +238,9 @@ if (require.main === module) {
 module.exports = {
   evaluateCommandBloatGuard,
   isUnboundedDumpCommand,
+  readWatermarkLevel,
   BURST_THRESHOLD,
+  ELEVATED_BURST_THRESHOLD,
   BURST_WINDOW_MS,
   COOLDOWN_MS,
 };
