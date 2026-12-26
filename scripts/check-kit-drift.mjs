@@ -22,7 +22,7 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
   },
   {
     rel: 'hooks/habit-coach.cjs',
-    requiredSnippets: ['严禁向用户输出', '静音'],
+    requiredSnippets: ['严禁向用户输出', '静音', 'invNum === 0 || invNum === 1'],
     forbiddenSnippets: ['建议顺手执行 /compact', '建议执行 /compact'],
   },
   {
@@ -37,7 +37,7 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
   },
   {
     rel: 'hooks/pre-subagent-model-guard.cjs',
-    requiredSnippets: ['swarm', 'overwrite'],
+    requiredSnippets: ['swarm', 'overwrite', 'FRONTIER_DISPLAY_MODEL_RE', 'LIGHT_DISPLAY_MODEL_RE'],
     forbiddenSnippets: [],
   },
   {
@@ -47,7 +47,22 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
   },
   {
     rel: 'hooks/pre-command-bloat-guard.cjs',
-    requiredSnippets: ['elevatedBurstThreshold', 'slim-run.cjs'],
+    requiredSnippets: ['elevatedBurstThreshold', 'slim-run.cjs', 'tryBuildAutoBoundedCommand'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'workflows/ci-failure-diagnose.py',
+    requiredSnippets: ['with_budget', 'tokens_used', 'trajectory'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'workflows/pr-conflict-triage.py',
+    requiredSnippets: ['with_budget', 'tokens_used'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'workflows/pre-pr-tri-review.py',
+    requiredSnippets: ['with_budget', 'tokens_used'],
     forbiddenSnippets: [],
   },
 ])

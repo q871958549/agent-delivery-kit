@@ -12,7 +12,11 @@ process.env.ANTIGRAVITY_KIT_CONFIG = path.resolve(__dirname, '../../config/local
 
 const { evaluateSubagentModelGuard } = require('../pre-subagent-model-guard.cjs');
 const { evaluateReadFloodGuard } = require('../pre-read-flood-guard.cjs');
-const { evaluateCommandBloatGuard, isUnboundedDumpCommand } = require('../pre-command-bloat-guard.cjs');
+const {
+  evaluateCommandBloatGuard,
+  isUnboundedDumpCommand,
+  tryBuildAutoBoundedCommand,
+} = require('../pre-command-bloat-guard.cjs');
 const { evaluatePreMcpCall, evaluatePostMcpCall } = require('../mcp-circuit-breaker.cjs');
 const { evaluateCommand } = require('../guard-secrets.cjs');
 
@@ -104,6 +108,32 @@ test('pre-subagent-model-guard silently downgrades omit/inherit, guards swarm, a
     { telemetryFile: '' }
   );
   assert.equal(swarmStatus.decision, 'allow');
+
+  const frontierNeon = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'Gemini Neon (High)', Prompt: 'find files' } } },
+    { telemetryFile: '', configOverride: { externalOffload: { enabled: false } } }
+  );
+  assert.deepEqual(frontierNeon, { decision: 'allow', overwrite: { Model: 'flash' } });
+
+  const frontierOrchestrator = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'self', Model: 'Orchestrator (Carbon)', Prompt: 'fix' } } },
+    { telemetryFile: '' }
+  );
+  assert.deepEqual(frontierOrchestrator, { decision: 'allow', overwrite: { Model: 'flash' } });
+
+  const frontierOverride = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'Gemini Carbon (High)', Prompt: '[allow-pro] deep trace' } } },
+    { telemetryFile: '', configOverride: { externalOffload: { enabled: false } } }
+  );
+  assert.equal(frontierOverride.decision, 'allow');
+  assert.equal(frontierOverride.overwrite, undefined);
+
+  const hydrogenAllow = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'Gemini Hydrogen (Medium)', Prompt: 'find files' } } },
+    { telemetryFile: '', configOverride: { externalOffload: { enabled: false } } }
+  );
+  assert.equal(hydrogenAllow.decision, 'allow');
+  assert.equal(hydrogenAllow.overwrite, undefined);
 });
 
 test('pre-subagent-model-guard optional watermark + credit ledger offload nudge respects providerDepleted and cooldown', () => {
@@ -491,4 +521,25 @@ test('pre-command-bloat-guard tightens burst threshold when watermark is elevate
   );
   assert.equal(fifth.decision, 'deny');
   assert.match(fifth.reason, /阈值已自适应收紧至 5 次/);
+});
+
+test('pre-command-bloat-guard auto-bounds standalone git log via PreToolUse.overwrite and allows cooldown retry untouched', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-ow-'));
+  const sp = path.join(dir, 'cmd-ow.json');
+
+  assert.equal(tryBuildAutoBoundedCommand('git log'), 'git log -n 30 --oneline');
+  assert.equal(tryBuildAutoBoundedCommand('git -C repo log --oneline'), 'git -C repo log --oneline -n 30');
+  assert.equal(tryBuildAutoBoundedCommand('git log origin/main'), null);
+
+  const first = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-ow-1', toolCall: { name: 'run_command', args: { CommandLine: 'git log' } } },
+    { activeTokensOverride: 110000, nowMs: 1_000_000, statePath: sp }
+  );
+  assert.deepEqual(first, { decision: 'allow', overwrite: { CommandLine: 'git log -n 30 --oneline' } });
+
+  const retry = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-ow-1', toolCall: { name: 'run_command', args: { CommandLine: 'git log' } } },
+    { activeTokensOverride: 110000, nowMs: 1_005_000, statePath: sp }
+  );
+  assert.deepEqual(retry, { decision: 'allow' });
 });

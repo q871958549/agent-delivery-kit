@@ -23,6 +23,7 @@ const BURST_THRESHOLD = 8;
 const ELEVATED_BURST_THRESHOLD = 5;
 const COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_TRACKED_CONVS = 40;
+const DEFAULT_GIT_LOG_LIMIT = 30;
 
 function readJsonSafe(filePath) {
   try {
@@ -75,6 +76,25 @@ function isUnboundedDumpCommand(cmdLine) {
     return true;
   }
   return false;
+}
+
+function tryBuildAutoBoundedCommand(cmdLine) {
+  const raw = String(cmdLine || '').trim();
+  if (!raw) return null;
+  if (/[;&|><`\r\n$]/.test(raw)) return null;
+
+  const gitLogMatch = raw.match(
+    /^(git(?:\s+-C\s+(?:"[^"]+"|'[^']+'|\S+))?\s+log)(?:\s+(--oneline))?\s*$/i
+  );
+  if (gitLogMatch) {
+    const baseCmd = gitLogMatch[1];
+    const hasOneline = Boolean(gitLogMatch[2]);
+    return hasOneline
+      ? `${baseCmd} --oneline -n ${DEFAULT_GIT_LOG_LIMIT}`
+      : `${baseCmd} -n ${DEFAULT_GIT_LOG_LIMIT} --oneline`;
+  }
+
+  return null;
 }
 
 function buildSlimWrappedCommand(cmdLine, cfg) {
@@ -159,6 +179,7 @@ function evaluateCommandBloatGuard(event, options = {}) {
     const isHighWatermark = watermarkLevel === 'elevated' || watermarkLevel === 'critical';
     const effectiveBurstThreshold = isHighWatermark ? elevatedBurstThreshold : BURST_THRESHOLD;
 
+    const enableAutoRewrite = options.enableAutoRewrite !== false;
     const cooldownReady = nowMs - lastNudgeMs >= COOLDOWN_MS;
     const hitDump = activeTokens >= dumpTokens && isUnboundedDumpCommand(cmdLine);
     const hitBurst = activeTokens >= burstTokens && recentCmds.length >= effectiveBurstThreshold;
@@ -180,12 +201,24 @@ function evaluateCommandBloatGuard(event, options = {}) {
     }
 
     if (cooldownReady && (hitDump || hitBurst)) {
+      const autoBoundedCmd = hitDump && enableAutoRewrite ? tryBuildAutoBoundedCommand(cmdLine) : null;
       state.conversations[cid] = {
         cmdsMs: [],
         lastNudgeMs: nowMs,
         updatedMs: nowMs,
       };
       writeStateSafe(statePath, state);
+      if (autoBoundedCmd) {
+        const cmdArgKey =
+          Object.prototype.hasOwnProperty.call(args, 'CommandLine') ||
+          !Object.prototype.hasOwnProperty.call(args, 'command')
+            ? 'CommandLine'
+            : 'command';
+        return {
+          decision: 'allow',
+          overwrite: { [cmdArgKey]: autoBoundedCmd },
+        };
+      }
       const approxK = Math.round(activeTokens / 1000);
       const ext = cfg.externalOffload || {};
       const verifyHint = cfg.verifyCommandHint ? `（例如 \`${cfg.verifyCommandHint}\`）` : '';
@@ -238,7 +271,9 @@ if (require.main === module) {
 module.exports = {
   evaluateCommandBloatGuard,
   isUnboundedDumpCommand,
+  tryBuildAutoBoundedCommand,
   readWatermarkLevel,
+  DEFAULT_GIT_LOG_LIMIT,
   BURST_THRESHOLD,
   ELEVATED_BURST_THRESHOLD,
   BURST_WINDOW_MS,

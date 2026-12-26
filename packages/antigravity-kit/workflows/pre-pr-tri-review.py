@@ -17,6 +17,12 @@ if not worktree:
 
 base_ref = str(args.get("base_ref") or "origin/main").strip()
 allow_dirty = bool(args.get("allowDirty"))
+workflow_tokens = {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "total_tokens": 0,
+}
 req_reviewers = args.get("reviewers")
 if isinstance(req_reviewers, list) and len(req_reviewers) > 0:
     REVIEWERS = [str(r).strip() for r in req_reviewers if str(r).strip()]
@@ -49,6 +55,7 @@ if dirty_at_review and not allow_dirty:
         "dirtyFiles": dirty_files,
         "gate": "DIRTY_WORKTREE",
         "reports": [],
+        "workflowTokens": workflow_tokens,
     }, ensure_ascii=False, indent=2))
 else:
     REVIEW_SCHEMA = {
@@ -83,7 +90,26 @@ Perform a strictly READ-ONLY review from perspective `{name}`:
 Call `finish` with the structured JSON summary."""
         return agent(prompt, schema=REVIEW_SCHEMA, role=f"review-{name}", type_name="research", model="flash")
 
-    reports = await parallel(REVIEWERS, run_flash_reviewer)
+    _budget_scope = []
+
+    async def _run_flash_review(scope):
+        _budget_scope.append(scope)
+        return await parallel(REVIEWERS, run_flash_reviewer)
+
+    try:
+        reports = await with_budget(
+            _run_flash_review,
+            max_tokens=int(args.get("max_tokens") or max(600_000, len(REVIEWERS) * 450_000)),
+            max_agents=max(2, len(REVIEWERS) + 1),
+            max_seconds=int(args.get("max_seconds") or 300),
+        )
+    except BudgetExceeded as e:
+        log(f"[BUDGET_EXCEEDED] {e}")
+        raise
+    _usage = tokens_used(_budget_scope[0]) if _budget_scope else {}
+    for _k in ("input_tokens", "output_tokens", "cache_read_tokens", "total_tokens"):
+        workflow_tokens[_k] += int(_usage.get(_k, 0) or 0)
+    log(f"  [budget] workflow tokens={_usage.get('total_tokens', 0)} (cache_read={_usage.get('cache_read_tokens', 0)})")
 
     phase("Review Summary")
     overall_block = any(r.get("verdict") == "block" or len(r.get("blockers") or []) > 0 for r in reports)
@@ -118,4 +144,5 @@ Call `finish` with the structured JSON summary."""
         "gate": "BLOCKED" if overall_block else "PASSED",
         "stampPath": stamp_path,
         "reports": reports,
+        "workflowTokens": workflow_tokens,
     }, ensure_ascii=False, indent=2))

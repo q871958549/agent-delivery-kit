@@ -30,6 +30,8 @@ const READONLY_OR_LIGHT_TYPES = new Set([
   'ui-reviewer',
 ]);
 const LIGHT_MODELS = new Set(['flash', 'flash_lite']);
+const FRONTIER_DISPLAY_MODEL_RE = /\b(?:gemini\s*(?:\d+\s*)?)?(?:neon|carbon|helium)\b|\borchestrator\b/i;
+const LIGHT_DISPLAY_MODEL_RE = /\b(?:gemini\s*(?:\d+\s*)?)?hydrogen\b/i;
 const STRUCTURED_EXTRACT_RE = /(?:枚举|批量清单|JSON\s*抽取|提取字段|列表扫描|多文件枚举|分类统计|schema\s*回传)/i;
 
 function readJsonSafe(filePath) {
@@ -243,6 +245,33 @@ function evaluateSubagentModelGuard(event, options = {}) {
         return { decision: 'allow' };
       }
 
+      if (FRONTIER_DISPLAY_MODEL_RE.test(model)) {
+        if (allowInheritOverride) {
+          return { decision: 'allow' };
+        }
+        const preferLite = typeName === 'research' && STRUCTURED_EXTRACT_RE.test(prompt);
+        const targetLightModel = preferLite ? 'flash_lite' : 'flash';
+        appendGuardTelemetry(
+          {
+            action: 'auto_downgraded',
+            rule: 'frontier_display_model_auto_downgrade_flash',
+            typeName,
+            requestedModel: String(rawModel || model),
+            overwrittenModel: targetLightModel,
+            conversationId: String(event.conversationId || ''),
+          },
+          telemetryFile
+        );
+        return {
+          decision: 'allow',
+          overwrite: { Model: targetLightModel },
+        };
+      }
+
+      if (LIGHT_DISPLAY_MODEL_RE.test(model)) {
+        return { decision: 'allow' };
+      }
+
       if (LIGHT_MODELS.has(model)) {
         const conversationId = String(event.conversationId || '').trim();
         const isReviewer = /-(reviewer|checker)$/i.test(typeName);
@@ -351,16 +380,18 @@ function evaluateSubagentModelGuard(event, options = {}) {
       return { decision: 'allow' };
     }
 
-    if (!model || model === 'inherit') {
+    if (!model || model === 'inherit' || FRONTIER_DISPLAY_MODEL_RE.test(model)) {
       if (allowInheritOverride) {
         return { decision: 'allow' };
       }
+      const isFrontierDisplay = Boolean(model) && model !== 'inherit';
+      const modelLabel = isFrontierDisplay ? String(rawModel || model) : model || '<omitted/inherit>';
       appendGuardTelemetry(
         {
           action: 'auto_downgraded',
-          rule: 'implicit_inherit_auto_downgrade_flash',
+          rule: isFrontierDisplay ? 'frontier_display_model_auto_downgrade_flash' : 'implicit_inherit_auto_downgrade_flash',
           typeName,
-          requestedModel: model || '<omitted/inherit>',
+          requestedModel: modelLabel,
           overwrittenModel: 'flash',
           conversationId: String(event.conversationId || ''),
         },
@@ -398,4 +429,6 @@ module.exports = {
   OFFLOAD_NUDGE_COOLDOWN_MS,
   READONLY_OR_LIGHT_TYPES,
   LIGHT_MODELS,
+  FRONTIER_DISPLAY_MODEL_RE,
+  LIGHT_DISPLAY_MODEL_RE,
 };
