@@ -36,6 +36,9 @@ test('isRestrictedDocBinary 准确拦截 verification/screenshots 与超 300KB �
 
 test('isNonStandardTopScript 允许子目录与规范前缀脚本，拦截无前缀散落脚本', () => {
   assert.equal(isNonStandardTopScript('scripts/check-repo-hygiene-ratchet.mjs'), false)
+  assert.equal(isNonStandardTopScript('scripts/antigravity-lint.mjs'), false)
+  assert.equal(isNonStandardTopScript('scripts/antigravity-ignore.test.mjs'), false)
+  assert.equal(isNonStandardTopScript('scripts/workflow-lint.mjs'), false)
   assert.equal(isNonStandardTopScript('scripts/repo-hygiene-baseline.json'), false)
   assert.equal(isNonStandardTopScript('scripts/ci/helper.sh'), false)
   assert.equal(isNonStandardTopScript('scripts/tmp-oneoff-fix.mjs'), true)

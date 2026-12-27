@@ -489,6 +489,122 @@ test('pre-command-bloat-guard auto-wraps simple unbounded dumps when commandSlim
   assert.match(slimRes.overwrite.CommandLine, /--max-lines 55 --max-bytes 4096 -- git log origin\/main$/);
 });
 
+test('Wave 11 钩子安全回归：guard-secrets/mcp-circuit-breaker/read-flood/cmd-bloat/subagent-guard 边界加固', () => {
+  // guard-secrets: git global flags, quoted subcommand, stage/update-index, suffix bypasses, case-insensitivity, extraPatterns filtering
+  assert.equal(evaluateCommand('git -C repo add .env.prod'), '.env.prod');
+  assert.equal(evaluateCommand('git -c core.autocrlf=false "add" .env.production'), '.env.production');
+  assert.equal(evaluateCommand('git stage server.pem.example.bak'), '.pem');
+  assert.equal(evaluateCommand('git add .env.prod.example.local'), '.env.prod');
+  assert.equal(evaluateCommand('git add .ENV.PRODUCTION.example'), null);
+  assert.equal(evaluateCommand('git add server.pem.example'), null);
+  assert.equal(evaluateCommand('git add ID_RSA'), 'id_rsa');
+  assert.equal(evaluateCommand('git add docker\\certs\\app.crt'), 'docker/certs/');
+  assert.equal(evaluateCommand('git add README.md', { extraPatterns: [null, '   ', ''] }), null);
+
+  // pre-subagent-model-guard: BOM stdin, stringified args, quoted [allow-pro] ignored
+  const quotedTag = evaluateSubagentModelGuard(
+    { toolCall: { name: 'invoke_subagent', args: { TypeName: 'research', Model: 'pro', Prompt: 'Audit rule for `[allow-pro]` tag' } } },
+    { telemetryFile: '' }
+  );
+  assert.equal(quotedTag.decision, 'deny');
+  const bomOut = execFileSync(
+    process.execPath,
+    [path.join(KIT_ROOT, 'hooks/pre-subagent-model-guard.cjs')],
+    {
+      input: `\uFEFF${JSON.stringify({ toolCall: { name: 'INVOKE_SUBAGENT', arguments: JSON.stringify({ TypeName: 'research' }) } })}`,
+      encoding: 'utf8',
+    }
+  );
+  assert.deepEqual(JSON.parse(bomOut), { decision: 'allow', overwrite: { Model: 'flash' } });
+
+  // mcp-circuit-breaker: --phase=post never outputs decision, empty/non-transport errors do not trip breaker, invalid Arguments denied
+  const postOut = execFileSync(
+    process.execPath,
+    [path.join(KIT_ROOT, 'hooks/mcp-circuit-breaker.cjs'), '--phase=post'],
+    {
+      input: JSON.stringify({ conversationId: 'p1', toolCall: { name: 'call_mcp_tool', args: { ServerName: 's1', ToolName: 't1' } }, error: 'invalid param repoRoot' }),
+      encoding: 'utf8',
+    }
+  );
+  assert.deepEqual(JSON.parse(postOut), {});
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-w11-hooks-'));
+  try {
+    const breakerState = path.join(tmpDir, 'breaker.json');
+    evaluatePostMcpCall(
+      { conversationId: 'b1', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'srv', ToolName: 't' } }, error: {} },
+      { statePath: breakerState, nowMs: 1000 }
+    );
+    evaluatePostMcpCall(
+      { conversationId: 'b1', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'srv', ToolName: 't' } }, error: 'invalid param repoRoot' },
+      { statePath: breakerState, nowMs: 1000 }
+    );
+    assert.equal(fs.existsSync(breakerState), false);
+
+    // Empty toolResponse string must not mask toolOutput timedOut.
+    evaluatePostMcpCall(
+      {
+        conversationId: 'b2',
+        toolCall: { name: 'call_mcp_tool', args: { ServerName: 'srv', ToolName: 't' } },
+        toolResponse: '',
+        toolOutput: { timedOut: true },
+      },
+      { statePath: breakerState, nowMs: 1000 }
+    );
+    assert.equal(
+      evaluatePreMcpCall(
+        { conversationId: 'b2', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'srv', ToolName: 't' } } },
+        { statePath: breakerState, nowMs: 2000 }
+      ).decision,
+      'deny'
+    );
+
+    // Invalid JSON Arguments must deny instead of bypassing workingDirectory check.
+    assert.equal(
+      evaluatePreMcpCall(
+        { conversationId: 'b3', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'srv', ToolName: 't', Arguments: '{bad' } } },
+        { statePath: breakerState, nowMs: 2000 }
+      ).decision,
+      'deny'
+    );
+
+    // Regular file as workingDirectory must deny.
+    const plainFile = path.join(tmpDir, 'plain.txt');
+    fs.writeFileSync(plainFile, 'x', 'utf8');
+    assert.equal(
+      evaluatePreMcpCall(
+        { conversationId: 'b4', toolCall: { name: 'call_mcp_tool', args: { ServerName: 'srv', ToolName: 't', Arguments: { workingDirectory: plainFile } } } },
+        { statePath: breakerState, nowMs: 2000 }
+      ).decision,
+      'deny'
+    );
+
+    // pre-command-bloat-guard: cat -n, 2>&1, quoted -> still unbounded; command key preserved on overwrite; negative threshold ignored
+    assert.equal(isUnboundedDumpCommand('cat -n big.log'), true);
+    assert.equal(isUnboundedDumpCommand('cat big.log 2>&1'), true);
+    assert.equal(isUnboundedDumpCommand('git log --format="a->b"'), true);
+    const cmdState = path.join(tmpDir, 'cmd.json');
+    const slimLower = evaluateCommandBloatGuard(
+      { conversationId: 'c-lower', toolCall: { name: 'run_command', args: { command: 'git log origin/main' } } },
+      { statePath: cmdState, activeTokensOverride: 120000, nowMs: 1000, configOverride: { commandSlimming: { enabled: true }, contextThresholds: { cmdDumpTokens: -1 } } }
+    );
+    assert.equal(slimLower.decision, 'allow');
+    assert.ok(slimLower.overwrite && typeof slimLower.overwrite.command === 'string');
+
+    // pre-read-flood-guard: StartLine-only and relative Path resolved against event.cwd
+    const bigFile = path.join(tmpDir, 'big.log');
+    fs.writeFileSync(bigFile, 'x'.repeat(45000), 'utf8');
+    const rfState = path.join(tmpDir, 'rf.json');
+    const partialRange = evaluateReadFloodGuard(
+      { conversationId: 'rf-rel', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'big.log', StartLine: 1 } } },
+      { statePath: rfState, activeTokensOverride: 120000, nowMs: 1_000_000 }
+    );
+    assert.equal(partialRange.decision, 'deny');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('pre-command-bloat-guard tightens burst threshold when watermark is elevated', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cmd-wm-'));
   const sp = path.join(dir, 'cmd-wm.json');

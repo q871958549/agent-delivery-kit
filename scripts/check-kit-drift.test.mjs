@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { runKitDriftCheck } from './check-kit-drift.mjs'
+import { expandHome, runKitDriftCheck } from './check-kit-drift.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
@@ -28,7 +28,7 @@ function createTempKitCopy() {
   writeFileSync(path.join(kit, 'package.json'), `${JSON.stringify(kitPkg, null, 2)}\n`, 'utf8')
   writeFileSync(path.join(repo, 'bin', 'agent-delivery.mjs'), `export const CLI_VERSION = '${ver}'\n`, 'utf8')
 
-  for (const rel of ['plugin.json', 'hooks.json', 'rules', 'hooks', 'workflows']) {
+  for (const rel of ['plugin.json', 'hooks.json', 'rules', 'hooks', 'workflows', 'skills']) {
     cpSync(path.join(KIT_ROOT, rel), path.join(kit, rel), { recursive: true })
   }
 
@@ -42,6 +42,10 @@ function installPersonalTree(kitRoot, targetRoot, { crlf = false } = {}) {
   cpSync(path.join(kitRoot, 'hooks'), path.join(pluginDst, 'hooks'), { recursive: true })
   cpSync(path.join(kitRoot, 'rules'), path.join(pluginDst, 'rules'), { recursive: true })
   cpSync(path.join(kitRoot, 'workflows'), path.join(targetRoot, 'workflows'), { recursive: true })
+  cpSync(path.join(kitRoot, 'skills'), path.join(pluginDst, 'skills'), {
+    recursive: true,
+    filter: (src) => !/\.(test|spec)\.[cm]?[jt]s$/i.test(path.basename(src)),
+  })
 
   if (crlf) {
     const ruleFile = path.join(pluginDst, 'rules', 'communication-style.md')
@@ -263,6 +267,64 @@ test('非法 JSON 配置 fail-closed 返回 error (exit 1)，缺失配置在 --s
     assert.equal(badJson.status, 'error')
     assert.equal(badJson.exitCode, 1)
     assert.equal(badJson.configStatus, 'invalid_json')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Wave 11 跨平台与安全回归：expandHome 反斜杠、symlink 越界、ELOOP、CRLF snippet 与 BOM JSON', () => {
+  assert.equal(expandHome('~\\a\\b', '/home/demo'), path.join('/home/demo', 'a/b'))
+
+  const { dir, repo, kit } = createTempKitCopy()
+  const outside = path.join(dir, 'outside.md')
+  const configPath = path.join(dir, 'local.env.json')
+  const targetRoot = path.join(dir, 'home', '.gemini', 'config')
+  try {
+    writeFileSync(outside, 'SECRET\n', 'utf8')
+    writeFileSync(path.join(kit, 'rules', '..valid.md'), 'valid file\n', 'utf8')
+    symlinkSync(outside, path.join(kit, 'rules', 'escape.md'))
+
+    const localMirror = path.join(dir, 'mirror.md')
+    writeFileSync(localMirror, 'line1\nFORBIDDEN\n', 'utf8')
+    const validMirror = path.join(dir, 'valid-mirror.md')
+    writeFileSync(validMirror, 'valid file\n', 'utf8')
+    const mirrorDir = path.join(dir, 'mirror-dir')
+    mkdirSync(mirrorDir, { recursive: true })
+
+    // UTF-8 BOM JSON must parse cleanly.
+    const cfgObj = {
+      profile: 'enterprise',
+      driftSync: {
+        enabled: true,
+        mirrors: [
+          { id: 'escape', mode: 'exact', kitRel: 'rules/escape.md', localPath: outside },
+          { id: 'backslash', mode: 'exact', kitRel: 'rules\\..valid.md', localPath: validMirror },
+          { id: 'crlf-forbid', mode: 'invariants', kitRel: 'rules/communication-style.md', localPath: localMirror, forbiddenSnippets: ['line1\r\nFORBIDDEN'] },
+          { id: 'dir-target', mode: 'exact', kitRel: 'rules/communication-style.md', localPath: mirrorDir },
+        ],
+      },
+    }
+    writeFileSync(configPath, `\uFEFF${JSON.stringify(cfgObj, null, 2)}`, 'utf8')
+
+    const res = runKitDriftCheck({ repoRoot: repo, kitRoot: kit, configPath, targetRoot })
+    const byId = Object.fromEntries(res.enterpriseMirrors.mirrors.map((m) => [m.id, m]))
+    assert.equal(byId.escape.status, 'drifted')
+    assert.equal(byId.escape.reason, 'kit_source_out_of_root')
+    assert.equal(byId.backslash.status, 'aligned')
+    assert.equal(byId['crlf-forbid'].status, 'drifted')
+    assert.deepEqual(byId['crlf-forbid'].hitForbidden, ['line1\r\nFORBIDDEN'])
+    assert.equal(byId['dir-target'].status, 'drifted')
+    assert.equal(byId['dir-target'].reason, 'local_path_not_file')
+
+    // Circular symlink configPath must fail loudly instead of silently reporting missing/aligned.
+    const loopA = path.join(dir, 'cfg-loop-a.json')
+    const loopB = path.join(dir, 'cfg-loop-b.json')
+    symlinkSync(loopB, loopA)
+    symlinkSync(loopA, loopB)
+    const loopRes = runKitDriftCheck({ repoRoot: repo, kitRoot: kit, configPath: loopA, targetRoot })
+    assert.equal(loopRes.status, 'error')
+    assert.equal(loopRes.exitCode, 1)
+    assert.equal(loopRes.configStatus, 'invalid_config_path')
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }

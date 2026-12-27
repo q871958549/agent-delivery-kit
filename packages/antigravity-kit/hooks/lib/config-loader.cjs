@@ -61,12 +61,94 @@ const DEFAULT_CONFIG = Object.freeze({
   verifyCommandHint: '',
 });
 
+function stripBom(text) {
+  return String(text ?? '').replace(/^\uFEFF/, '');
+}
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isSafeStateKey(key) {
+  return key !== '__proto__' && key !== 'constructor' && key !== 'prototype';
+}
+
+function parseJsonObjectString(raw) {
+  try {
+    const cleaned = stripBom(raw).trim();
+    if (!cleaned) return null;
+    const parsed = JSON.parse(cleaned);
+    return isPlainObject(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function parseEventStdin(raw) {
+  const cleaned = stripBom(raw).trim();
+  if (!cleaned) return {};
+  return parseJsonObjectString(cleaned) || {};
+}
+
+function extractToolCall(event) {
+  if (!isPlainObject(event)) return null;
+  const rawTc = isPlainObject(event.toolCall) ? event.toolCall : isPlainObject(event.tool) ? event.tool : null;
+  const name = String((rawTc && rawTc.name) || event.tool_name || event.toolName || '')
+    .trim()
+    .toLowerCase();
+  if (!name) return null;
+  const candidateArgs =
+    (rawTc && (rawTc.args !== undefined ? rawTc.args : rawTc.arguments)) !== undefined
+      ? rawTc.args !== undefined
+        ? rawTc.args
+        : rawTc.arguments
+      : event.tool_input !== undefined
+        ? event.tool_input
+        : event.toolInput;
+  let args = {};
+  let argsParseError = false;
+  if (isPlainObject(candidateArgs)) {
+    args = candidateArgs;
+  } else if (typeof candidateArgs === 'string' && candidateArgs.trim()) {
+    const parsed = parseJsonObjectString(candidateArgs);
+    if (parsed) {
+      args = parsed;
+    } else {
+      argsParseError = true;
+    }
+  } else if (candidateArgs !== undefined && candidateArgs !== null) {
+    argsParseError = true;
+  }
+  return { name, args, argsParseError, rawToolCall: rawTc };
+}
+
+function parsePositiveThreshold(value, fallback) {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+function safeStringify(value) {
+  const seen = new WeakSet();
+  try {
+    return JSON.stringify(value, (_, v) => {
+      if (typeof v === 'bigint') return v.toString();
+      if (v && typeof v === 'object') {
+        if (seen.has(v)) return '[Circular]';
+        seen.add(v);
+      }
+      return v;
+    });
+  } catch {
+    return String(value ?? '');
+  }
+}
+
 function expandHome(inputPath) {
   const s = String(inputPath || '').trim();
   if (!s) return '';
   if (s === '~') return os.homedir();
   if (s.startsWith('~/') || s.startsWith('~\\')) {
-    return path.join(os.homedir(), s.slice(2));
+    return path.join(os.homedir(), s.slice(2).replace(/\\/g, '/'));
   }
   return s;
 }
@@ -108,7 +190,10 @@ function deepMergeConfig(base, override) {
     },
     secretGuard: {
       extraPatterns: Array.isArray(override && override.secretGuard && override.secretGuard.extraPatterns)
-        ? override.secretGuard.extraPatterns.map(String).filter(Boolean)
+        ? override.secretGuard.extraPatterns
+            .filter((item) => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter(Boolean)
         : [...base.secretGuard.extraPatterns],
     },
     worktreeAnchor: {
@@ -212,7 +297,15 @@ function loadKitConfig(options = {}) {
 module.exports = {
   DEFAULT_CONFIG,
   expandHome,
+  extractToolCall,
   getDefaultConfigPath,
   isHookDisabled,
+  isPlainObject,
+  isSafeStateKey,
   loadKitConfig,
+  parseEventStdin,
+  parseJsonObjectString,
+  parsePositiveThreshold,
+  safeStringify,
+  stripBom,
 };

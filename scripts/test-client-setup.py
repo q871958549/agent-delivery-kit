@@ -51,7 +51,7 @@ class Clients(unittest.TestCase):
             b = self.home / ".gemini/config/skills" / name / "SKILL.md"
             self.assertEqual(a.read_text(), b.read_text())
             self.assertIn("name: " + name, a.read_text())
-        self.assertEqual(self.cli("--probe", "--skills")["probe"], {"tools": 7, "budgetCall": "ok"})
+        self.assertEqual(self.cli("--probe", "--skills")["probe"], {"tools": 13, "budgetCall": "ok"})
         self.assertEqual(self.cli("--skills", "--apply")["changes"], [])
         self.assertEqual(len(list(self.codex.parent.glob("*.before-clients-*"))), 1)
 
@@ -88,7 +88,7 @@ class Clients(unittest.TestCase):
             else:
                 payload = '{"id":1,"jsonrpc":"2.0","method":"tools/list"}\n'
                 result = subprocess.check_output(["node", str(link)], text=True, input=payload, timeout=8)
-                self.assertEqual(len(json.loads(result)["result"]["tools"]), 7)
+                self.assertEqual(len(json.loads(result)["result"]["tools"]), 13)
 
 
 if __name__ == "__main__":

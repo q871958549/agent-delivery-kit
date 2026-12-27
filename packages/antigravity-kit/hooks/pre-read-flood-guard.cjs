@@ -13,7 +13,16 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectTranscriptTail, isAutomatedSession } = require('./habit-coach.cjs');
-const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
+const {
+  extractToolCall,
+  isHookDisabled,
+  isPlainObject,
+  isSafeStateKey,
+  loadKitConfig,
+  parseEventStdin,
+  parseJsonObjectString,
+  parsePositiveThreshold,
+} = require('./lib/config-loader.cjs');
 
 const WINDOW_MS = 120 * 1000;
 const READ_THRESHOLD = 6;
@@ -32,11 +41,10 @@ const MAX_TRACKED_CONVS = 40;
 
 function readJsonSafe(filePath) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!filePath || !fs.existsSync(filePath)) return Object.create(null);
+    return parseJsonObjectString(fs.readFileSync(filePath, 'utf8')) || Object.create(null);
   } catch {
-    return {};
+    return Object.create(null);
   }
 }
 
@@ -69,18 +77,18 @@ function evaluateReadFloodGuard(event, options = {}) {
     if (!event || typeof event !== 'object') return { decision: 'allow' };
     if (isAutomatedSession(event)) return { decision: 'allow' };
 
-    const tc = event.toolCall && typeof event.toolCall === 'object' ? event.toolCall : null;
-    const name = String((tc && tc.name) || event.tool_name || event.toolName || '').trim();
-    const isReadTool = READ_TOOLS.has(name);
-    const isSearchTool = SEARCH_TOOLS.has(name);
+    const tc = extractToolCall(event);
+    if (!tc) return { decision: 'allow' };
+    const isReadTool = READ_TOOLS.has(tc.name);
+    const isSearchTool = SEARCH_TOOLS.has(tc.name);
     if (!isReadTool && !isSearchTool) return { decision: 'allow' };
 
     const cfg = loadKitConfig(options);
     if (isHookDisabled(cfg, 'pre-read-flood-guard')) return { decision: 'allow' };
-    const mediumTokens = Number(cfg.contextThresholds.readFloodMediumTokens) || 90000;
-    const highTokens = Number(cfg.contextThresholds.readFloodHighTokens) || 150000;
-    const hugeTokens = Number(cfg.contextThresholds.hugeFileTokens) || 100000;
-    const hugeBytes = Number(cfg.contextThresholds.hugeFileBytes) || 40960;
+    const mediumTokens = parsePositiveThreshold(cfg.contextThresholds.readFloodMediumTokens, 90000);
+    const highTokens = parsePositiveThreshold(cfg.contextThresholds.readFloodHighTokens, 150000);
+    const hugeTokens = parsePositiveThreshold(cfg.contextThresholds.hugeFileTokens, 100000);
+    const hugeBytes = parsePositiveThreshold(cfg.contextThresholds.hugeFileBytes, 40960);
 
     const quotaCfg = cfg.quotaControl || {};
     const elevatedReadThreshold =
@@ -92,18 +100,16 @@ function evaluateReadFloodGuard(event, options = {}) {
         ? Math.floor(Number(quotaCfg.elevatedSearchThreshold))
         : ELEVATED_SEARCH_THRESHOLD;
 
-    const needTailInfo =
-      !Number.isFinite(Number(options.activeTokensOverride)) ||
-      !Number.isFinite(Number(options.latestStepIdxOverride));
-    const tailInfo = needTailInfo
-      ? inspectTranscriptTail(event.transcriptPath, event.initialNumSteps)
-      : { activeTokens: 0, latestStepIdx: 0 };
-    const activeTokens = Number.isFinite(Number(options.activeTokensOverride))
-      ? Number(options.activeTokensOverride)
-      : tailInfo.activeTokens;
-    const latestStepIdx = Number.isFinite(Number(options.latestStepIdxOverride))
-      ? Number(options.latestStepIdxOverride)
-      : tailInfo.latestStepIdx;
+    const hasActiveOverride =
+      typeof options.activeTokensOverride === 'number' && Number.isFinite(options.activeTokensOverride);
+    const hasStepOverride =
+      typeof options.latestStepIdxOverride === 'number' && Number.isFinite(options.latestStepIdxOverride);
+    const tailInfo =
+      !hasActiveOverride || !hasStepOverride
+        ? inspectTranscriptTail(event.transcriptPath, event.initialNumSteps)
+        : { activeTokens: 0, latestStepIdx: 0 };
+    const activeTokens = hasActiveOverride ? options.activeTokensOverride : tailInfo.activeTokens;
+    const latestStepIdx = hasStepOverride ? options.latestStepIdxOverride : tailInfo.latestStepIdx;
     const isHighStepDepth = latestStepIdx >= HIGH_STEP_DEPTH_THRESHOLD && activeTokens >= HIGH_STEP_ACTIVE_TOKENS;
 
     if (isReadTool && activeTokens < mediumTokens && !isHighStepDepth) {
@@ -117,14 +123,17 @@ function evaluateReadFloodGuard(event, options = {}) {
     const statePath = Object.prototype.hasOwnProperty.call(options, 'statePath')
       ? options.statePath
       : path.join(cfg.telemetryDir, 'read-flood-state.json');
-    const cid = String(event.conversationId || '').trim() || '_default';
+    const rawCid = String(event.conversationId || '').trim() || '_default';
+    const cid = isSafeStateKey(rawCid) ? rawCid : '_unsafe_cid';
 
     const state = readJsonSafe(statePath);
-    if (!state.conversations || typeof state.conversations !== 'object') {
-      state.conversations = {};
+    if (!isPlainObject(state.conversations)) {
+      state.conversations = Object.create(null);
     }
     const prev =
-      state.conversations[cid] && typeof state.conversations[cid] === 'object' ? state.conversations[cid] : {};
+      Object.prototype.hasOwnProperty.call(state.conversations, cid) && isPlainObject(state.conversations[cid])
+        ? state.conversations[cid]
+        : {};
     const lastNudgeMs = Number.isFinite(Number(prev.lastNudgeMs)) ? Number(prev.lastNudgeMs) : 0;
     const filterTs = (arr) =>
       Array.isArray(arr)
@@ -187,12 +196,28 @@ function evaluateReadFloodGuard(event, options = {}) {
       return { decision: 'allow' };
     }
 
-    const args = (tc && (tc.args || tc.arguments)) || {};
-    const hasStart = args.StartLine !== undefined && args.StartLine !== null && String(args.StartLine) !== '';
-    const hasEnd = args.EndLine !== undefined && args.EndLine !== null && String(args.EndLine) !== '';
-    const targetPath = String(args.Path || args.path || '').trim();
+    const args = tc.args || {};
+    const parseLineInt = (v) => {
+      if (typeof v === 'number') return Number.isInteger(v) && v > 0 ? v : null;
+      if (typeof v === 'string' && /^\d+$/.test(v.trim())) {
+        const n = Number(v.trim());
+        return Number.isInteger(n) && n > 0 ? n : null;
+      }
+      return null;
+    };
+    const startLine = parseLineInt(args.StartLine);
+    const endLine = parseLineInt(args.EndLine);
+    const isBoundedRange = startLine !== null && endLine !== null && endLine >= startLine;
+    const rawTargetPath = String(args.Path || args.path || '').trim();
+    const baseCwd = String(
+      event.cwd || (Array.isArray(event.workspacePaths) ? event.workspacePaths[0] : '') || ''
+    ).trim();
+    const targetPath =
+      rawTargetPath && !path.isAbsolute(rawTargetPath) && baseCwd
+        ? path.resolve(baseCwd, rawTargetPath)
+        : rawTargetPath;
     let hugeFileBytes = 0;
-    if (activeTokens >= hugeTokens && !hasStart && !hasEnd && targetPath) {
+    if (activeTokens >= hugeTokens && !isBoundedRange && targetPath) {
       try {
         if (fs.existsSync(targetPath)) {
           const st = fs.statSync(targetPath);
@@ -227,9 +252,10 @@ function evaluateReadFloodGuard(event, options = {}) {
       const approxK = Math.round(activeTokens / 1000);
       if (hitHugeFullRead) {
         const sizeKb = Math.round(hugeFileBytes / 1024);
+        const capKb = Math.round(hugeBytes / 1024);
         return {
           decision: 'deny',
-          reason: `[大文件整篇直读防膨胀守卫] 主会话活跃上下文已达 ~${approxK}k tokens，正整篇读取 ~${sizeKb}KB 大文件（>40KB 且未设 StartLine/EndLine）。请改用 \`StartLine/EndLine\` 分段精确读取，或${offloadAlt}提取摘要；若确需全量直读，直接重试本调用即可立即放行（10 分钟冷却）。`,
+          reason: `[大文件整篇直读防膨胀守卫] 主会话活跃上下文已达 ~${approxK}k tokens，正整篇读取 ~${sizeKb}KB 大文件（>${capKb}KB 且未设有效 StartLine/EndLine）。请改用 \`StartLine/EndLine\` 分段精确读取，或${offloadAlt}提取摘要；若确需全量直读，直接重试本调用即可立即放行（10 分钟冷却）。`,
         };
       }
       const wmNote =
@@ -261,7 +287,7 @@ if (require.main === module) {
   let out = { decision: 'allow' };
   try {
     const raw = fs.readFileSync(0, 'utf8');
-    const event = JSON.parse(raw || '{}');
+    const event = parseEventStdin(raw);
     out = evaluateReadFloodGuard(event);
   } catch {
     out = { decision: 'allow' };

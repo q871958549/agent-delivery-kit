@@ -6,7 +6,17 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { PROTOCOL_VERSION, SERVER_INFO, TOOLS, handleRpcMessage } from './agent-delivery-mcp.mjs'
+import {
+  COCKPIT_RESOURCE_URI,
+  GUIDE_RESOURCE_URI,
+  MCP_APP_MIME_TYPE,
+  PROTOCOL_VERSION,
+  RESOURCES,
+  SERVER_INFO,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  TOOLS,
+  handleRpcMessage,
+} from './agent-delivery-mcp.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const MCP_ENTRY = fileURLToPath(new URL('./agent-delivery-mcp.mjs', import.meta.url))
@@ -50,8 +60,27 @@ function setupTempGitRepo() {
 test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规范', async () => {
   const initResp = await handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(initResp.result.protocolVersion, PROTOCOL_VERSION)
-  assert.equal(initResp.result.serverInfo.version, '0.5.0')
+  assert.equal(initResp.result.serverInfo.version, '1.4.0')
   assert.deepEqual(initResp.result.serverInfo, SERVER_INFO)
+  assert.deepEqual(initResp.result.capabilities, { tools: {}, resources: {} })
+
+  const init2025Resp = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 10,
+    method: 'initialize',
+    params: { protocolVersion: '2025-03-26' },
+  })
+  assert.equal(init2025Resp.result.protocolVersion, '2025-03-26')
+  assert.ok(SUPPORTED_PROTOCOL_VERSIONS.includes('2025-03-26'))
+  assert.ok(SUPPORTED_PROTOCOL_VERSIONS.includes('2024-11-05'))
+
+  const initUnknownResp = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 11,
+    method: 'initialize',
+    params: { protocolVersion: '1999-01-01' },
+  })
+  assert.equal(initUnknownResp.result.protocolVersion, PROTOCOL_VERSION)
 
   const notifResp = await handleRpcMessage({ jsonrpc: '2.0', method: 'notifications/initialized' })
   assert.equal(notifResp, null)
@@ -60,8 +89,15 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
   assert.deepEqual(pingResp.result, {})
 
   const listResp = await handleRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
-  assert.equal(listResp.result.tools.length, 7)
+  assert.equal(listResp.result.tools.length, TOOLS.length)
+  assert.equal(listResp.result.tools.length, 13)
   assert.ok(listResp.result.tools.some((t) => t.name === 'plan_speculative_merge_train'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'lint_antigravity_customizations'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'plan_antigravity_migration'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'diagnose_antigravity_setup'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'open_delivery_cockpit'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'cockpit_refresh_audit'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'audit_conversation_trajectory'))
   assert.deepEqual(
     listResp.result.tools.map((t) => t.name),
     TOOLS.map((t) => t.name),
@@ -239,6 +275,588 @@ test('Stdio 子进程往返执行 initialize + tools/list + ping', () => {
   assert.equal(lines.length, 3)
   assert.equal(lines[0].id, 1)
   assert.equal(lines[1].id, 2)
-  assert.equal(lines[1].result.tools.length, 7)
+  assert.equal(lines[1].result.tools.length, TOOLS.length)
   assert.deepEqual(lines[2].result, {})
+})
+
+test('MCP check_agent_context_budget 兼容默认路径并支持 includeAntigravity 审计', async () => {
+  const { repo } = setupTempGitRepo()
+  try {
+    const callBudget = async (args) => {
+      const resp = await handleRpcMessage({
+        jsonrpc: '2.0',
+        id: 'agy-budget',
+        method: 'tools/call',
+        params: { name: 'check_agent_context_budget', arguments: args },
+      })
+      assert.equal(resp.result.isError, false, resp.result.content[0].text)
+      return JSON.parse(resp.result.content[0].text)
+    }
+
+    mkdirSync(path.join(repo, '.agents', 'rules'), { recursive: true })
+    writeFileSync(path.join(repo, 'GEMINI.md'), '# Clean Gemini Rule\n', 'utf8')
+    writeFileSync(path.join(repo, '.agents', 'skills.json'), JSON.stringify({ entries: [] }), 'utf8')
+    execFileSync('git', ['add', 'GEMINI.md', '.agents/skills.json'], { cwd: repo })
+
+    const defaultRes = await callBudget({ repoRoot: repo })
+    assert.equal(defaultRes.ok, true)
+    assert.equal(defaultRes.fileCount, 2)
+    assert.equal(defaultRes.antigravityBudget, undefined)
+
+    const agyRes = await callBudget({ repoRoot: repo, includeAntigravity: true })
+    assert.equal(agyRes.ok, true)
+    assert.equal(agyRes.claudeOk, true)
+    assert.equal(agyRes.antigravityBudget.caps.fileHardCapBytes, 24000)
+    assert.equal(agyRes.antigravityBudget.caps.rulesBudgetTokens, 20000)
+    assert.equal(agyRes.antigravityBudget.poolStatus, 'ok')
+    assert.equal(agyRes.antigravityBudget.manifests.length, 1)
+    assert.equal(agyRes.antigravityBudget.truncatedFiles.length, 0)
+
+    writeFileSync(path.join(repo, 'GEMINI.md'), 'x'.repeat(24001), 'utf8')
+    const overRes = await callBudget({ repoRoot: repo, includeAntigravity: true })
+    assert.equal(overRes.claudeOk, true)
+    assert.equal(overRes.ok, false)
+    assert.equal(overRes.antigravityBudget.truncatedFiles.length, 1)
+    assert.equal(overRes.antigravityBudget.truncatedFiles[0].path, 'GEMINI.md')
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
+
+test('SEP-1865 resources/list 与 resources/read 提供无外部依赖的 cockpit HTML 与动态 Markdown 指南', async () => {
+  const listResp = await handleRpcMessage({ jsonrpc: '2.0', id: 'res-list', method: 'resources/list' })
+  assert.equal(listResp.result.resources.length, RESOURCES.length)
+  const uiRes = listResp.result.resources.find((r) => r.uri === COCKPIT_RESOURCE_URI)
+  const guideRes = listResp.result.resources.find((r) => r.uri === GUIDE_RESOURCE_URI)
+  assert.ok(uiRes, 'ui:// cockpit resource must be listed')
+  assert.equal(uiRes.mimeType, MCP_APP_MIME_TYPE)
+  assert.equal(uiRes._meta?.ui?.prefersBorder, false)
+  assert.ok(guideRes, 'governance guide resource must be listed')
+  assert.equal(guideRes.mimeType, 'text/markdown')
+
+  const uiRead = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 'res-read-ui',
+    method: 'resources/read',
+    params: { uri: COCKPIT_RESOURCE_URI },
+  })
+  assert.equal(uiRead.result.contents.length, 1)
+  const html = uiRead.result.contents[0].text
+  assert.equal(uiRead.result.contents[0].mimeType, 'text/html;profile=mcp-app')
+  assert.equal(uiRead.result.contents[0]._meta?.ui?.prefersBorder, false)
+  assert.ok(html.length > 1000 && Buffer.byteLength(html, 'utf8') < 10 * 1024 * 1024)
+  assert.match(html, /ui\/initialize/)
+  assert.match(html, /ui\/notifications\/initialized/)
+  assert.match(html, /ui\/notifications\/tool-result/)
+  assert.match(html, /ui\/notifications\/host-context-changed/)
+  assert.match(html, /ui\/update-model-context/)
+  assert.match(html, /com\.google\.antigravity\/toggle-aux-pane/)
+  assert.match(html, /id="doctor-badge"/)
+  assert.match(html, /--color-background-primary/)
+  assert.match(html, /--color-text-primary/)
+  assert.match(html, /--color-border-primary/)
+  assert.match(html, /--font-sans/)
+  // 零外部 CDN / 严守 default-src 'none' CSP
+  assert.doesNotMatch(html, /<(?:script|link|img|iframe)[^>]+(?:src|href)=["']https?:\/\//i)
+  assert.doesNotMatch(html, /\bfetch\s*\(/i)
+  assert.doesNotMatch(html, /<form\b/i)
+
+  const guideRead = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 'res-read-guide',
+    method: 'resources/read',
+    params: { uri: GUIDE_RESOURCE_URI },
+  })
+  assert.equal(guideRead.result.contents[0].mimeType, 'text/markdown')
+  assert.match(guideRead.result.contents[0].text, /# Delivery Governance Guide/)
+  assert.match(guideRead.result.contents[0].text, /24,000 bytes/)
+  assert.match(guideRead.result.contents[0].text, /20,000 tokens/)
+
+  const missingResp = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 'res-missing',
+    method: 'resources/read',
+    params: { uri: 'ui://agent-delivery/nope.html' },
+  })
+  assert.equal(missingResp.error.code, -32002)
+
+  const emptyUriResp = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 'res-empty',
+    method: 'resources/read',
+    params: {},
+  })
+  assert.equal(emptyUriResp.error.code, -32602)
+})
+
+test('SEP-1865 open_delivery_cockpit 与 APP_ONLY cockpit_refresh_audit 元数据与空参/带参审计闭环', async () => {
+  const openMeta = TOOLS.find((t) => t.name === 'open_delivery_cockpit')?._meta
+  assert.equal(openMeta?.ui?.resourceUri, COCKPIT_RESOURCE_URI)
+  const entrypoints = openMeta?.['com.google.antigravity/ui']?.entrypoints
+  assert.ok(Array.isArray(entrypoints) && entrypoints.length === 2)
+  assert.deepEqual(entrypoints[0], { type: 'aux_pane', title: 'Delivery Governance', hideFloatingComposer: true })
+  assert.deepEqual(entrypoints[1], { type: 'global', title: 'Delivery Governance' })
+
+  const refreshMeta = TOOLS.find((t) => t.name === 'cockpit_refresh_audit')?._meta
+  assert.deepEqual(refreshMeta?.ui?.visibility, ['app'])
+
+  // 空参 {} 必须可正常审计当前工作目录
+  const defaultOpen = await handleRpcMessage({
+    jsonrpc: '2.0',
+    id: 'cockpit-default',
+    method: 'tools/call',
+    params: { name: 'open_delivery_cockpit', arguments: {} },
+  })
+  assert.equal(defaultOpen.result.isError, false)
+  assert.equal(defaultOpen.result.structuredContent.schemaVersion, 1)
+  assert.ok(defaultOpen.result.content[0].text.includes('Delivery Governance Cockpit'))
+  assert.equal(defaultOpen.result.structuredContent.repoRoot, process.cwd())
+
+  // 在临时仓库验证截断警告、.antigravityignore 覆盖与 live Git diff 风险评估
+  const { repo, baseSha, headSha } = setupTempGitRepo()
+  try {
+    writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ name: 'demo' }), 'utf8')
+    mkdirSync(path.join(repo, 'node_modules', 'pkg'), { recursive: true })
+    writeFileSync(path.join(repo, 'GEMINI.md'), 'x'.repeat(24010), 'utf8')
+    execFileSync('git', ['add', 'GEMINI.md', 'package.json'], { cwd: repo })
+    execFileSync('git', ['commit', '-q', '-m', 'chore: add oversized gemini rule'], { cwd: repo })
+
+    const refreshResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'cockpit-refresh',
+      method: 'tools/call',
+      params: {
+        name: 'cockpit_refresh_audit',
+        arguments: { repoRoot: repo, baseRef: baseSha, headRef: headSha },
+      },
+    })
+    assert.equal(refreshResp.result.isError, false)
+    const snap = refreshResp.result.structuredContent
+    assert.equal(snap.overallStatus, 'error')
+    assert.equal(snap.antigravity.truncatedFiles.length, 1)
+    assert.equal(snap.antigravity.truncatedFiles[0].path, 'GEMINI.md')
+    assert.ok(snap.antigravity.files.every((f) => f.fileUri.startsWith('file:///')))
+    assert.equal(snap.antigravityIgnore.status, 'missing')
+    assert.ok(snap.antigravityIgnore.detectedStacks.includes('node'))
+    assert.ok(snap.antigravityIgnore.missingHighNoiseDirs.includes('node_modules/'))
+    assert.equal(typeof snap.agyLint.score, 'number')
+    assert.ok(snap.agyLint.counts.error >= 1)
+    assert.equal(typeof snap.agyDoctor.score, 'number')
+    assert.equal(snap.agyDoctor.maxScore, 100)
+    assert.ok(['S', 'A', 'B', 'C', 'D'].includes(snap.agyDoctor.grade))
+    assert.equal(snap.summary.doctorScore, snap.agyDoctor.score)
+    assert.equal(snap.summary.doctorGrade, snap.agyDoctor.grade)
+    assert.equal(snap.riskAssessment.migrationLevel, 'L0')
+    assert.equal(snap.riskAssessment.infraLevel, 'I2')
+    assert.equal(snap.riskAssessment.autoDeployEligible, false)
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+
+  // 非 Git 目录也应优雅返回 structuredContent，不得崩盘
+  const plainDir = mkdtempSync(path.join(tmpdir(), 'oss-mcp-plain-'))
+  try {
+    const plainResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'cockpit-plain',
+      method: 'tools/call',
+      params: { name: 'open_delivery_cockpit', arguments: { repoRoot: plainDir } },
+    })
+    assert.equal(plainResp.result.isError, false)
+    assert.equal(plainResp.result.structuredContent.isGitRepo, false)
+    assert.ok(plainResp.result.structuredContent.contextBudget.error)
+    assert.ok(plainResp.result.structuredContent.repoHygiene.error)
+    assert.equal(plainResp.result.structuredContent.antigravityIgnore.status, 'missing')
+    assert.equal(plainResp.result.structuredContent.agyLint.score, 100)
+    assert.equal(plainResp.result.structuredContent.agyLint.counts.error, 0)
+  } finally {
+    rmSync(plainDir, { recursive: true, force: true })
+  }
+})
+
+test('lint_antigravity_customizations 只读工具支持 targetDir 与 strict 参数', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'oss-mcp-agy-lint-'))
+  try {
+    mkdirSync(path.join(dir, 'skills', 'sample'), { recursive: true })
+    writeFileSync(
+      path.join(dir, 'skills', 'sample', 'SKILL.md'),
+      '---\nname: sample\ndescription: TODO placeholder\n---\n# Sample\n',
+      'utf8',
+    )
+    const normalResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-lint-normal',
+      method: 'tools/call',
+      params: { name: 'lint_antigravity_customizations', arguments: { targetDir: dir } },
+    })
+    assert.equal(normalResp.result.isError, false)
+    const normalPayload = JSON.parse(normalResp.result.content[0].text)
+    assert.equal(normalPayload.ok, true)
+    assert.equal(normalPayload.counts.warn, 1)
+    assert.equal(normalPayload.score, 95)
+
+    const strictResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-lint-strict',
+      method: 'tools/call',
+      params: { name: 'lint_antigravity_customizations', arguments: { targetDir: dir, strict: true } },
+    })
+    assert.equal(strictResp.result.isError, false)
+    const strictPayload = JSON.parse(strictResp.result.content[0].text)
+    assert.equal(strictPayload.ok, false)
+    assert.equal(strictPayload.exitCode, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('plan_antigravity_migration 只读 dry-run 预览渐进式拆分且拒绝写盘参数', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'oss-mcp-agy-migrate-'))
+  try {
+    const legacyPath = path.join(dir, 'CLAUDE.md')
+    const bloated = [
+      '# Legacy Guide',
+      '',
+      '## Core Rules',
+      '',
+      '- Always run focused unit tests before committing.',
+      '',
+      '## Troubleshooting Playbook',
+      '',
+      'Detailed incident step. '.repeat(600),
+      '',
+    ].join('\n')
+    writeFileSync(legacyPath, bloated, 'utf8')
+
+    const planResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-migrate-plan',
+      method: 'tools/call',
+      params: { name: 'plan_antigravity_migration', arguments: { targetDir: dir } },
+    })
+    assert.equal(planResp.result.isError, false, planResp.result.content[0].text)
+    const plan = JSON.parse(planResp.result.content[0].text)
+    assert.equal(plan.dryRun, true)
+    assert.equal(plan.apply, false)
+    assert.equal(plan.mode, 'dry-run')
+    assert.ok(plan.metrics.savedBytes > 0)
+    assert.ok(plan.rules.skillsCreated.length >= 1)
+    assert.equal(existsSync(path.join(dir, 'AGENTS.md')), false)
+    assert.equal(existsSync(path.join(dir, '.agents')), false)
+
+    // 严禁通过 additionalProperties 注入 apply/dryRun 写盘
+    const applyAttempt = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-migrate-no-apply',
+      method: 'tools/call',
+      params: { name: 'plan_antigravity_migration', arguments: { targetDir: dir, apply: true } },
+    })
+    assert.equal(applyAttempt.error.code, -32602)
+
+    const badThreshold = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-migrate-bad-threshold',
+      method: 'tools/call',
+      params: { name: 'plan_antigravity_migration', arguments: { targetDir: dir, bloatThresholdBytes: 0 } },
+    })
+    assert.equal(badThreshold.error.code, -32602)
+
+    const fileAsDir = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-migrate-file-target',
+      method: 'tools/call',
+      params: { name: 'plan_antigravity_migration', arguments: { targetDir: legacyPath } },
+    })
+    assert.equal(fileAsDir.result.isError, true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('diagnose_antigravity_setup 只读工具返回 0-100 体检报告且校验非法参数', async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'oss-mcp-agy-doctor-'))
+  try {
+    writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'doctor-mcp-demo' }), 'utf8')
+    const resp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-doc-1',
+      method: 'tools/call',
+      params: { name: 'diagnose_antigravity_setup', arguments: { targetDir: dir } },
+    })
+    assert.equal(resp.result.isError, false, resp.result.content[0].text)
+    const report = JSON.parse(resp.result.content[0].text)
+    assert.equal(report.schemaVersion, 1)
+    assert.equal(report.maxScore, 100)
+    assert.equal(report.dimensionList.length, 5)
+    assert.ok(['S', 'A', 'B', 'C', 'D'].includes(report.grade))
+    assert.equal(report.ok, true)
+
+    const strictResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-doc-strict',
+      method: 'tools/call',
+      params: { name: 'diagnose_antigravity_setup', arguments: { targetDir: dir, strict: true } },
+    })
+    assert.equal(strictResp.result.isError, false)
+    assert.equal(JSON.parse(strictResp.result.content[0].text).ok, false)
+
+    const emptyTarget = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-doc-empty',
+      method: 'tools/call',
+      params: { name: 'diagnose_antigravity_setup', arguments: { targetDir: '' } },
+    })
+    assert.equal(emptyTarget.error.code, -32602)
+
+    const badDepth = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 'agy-doc-depth',
+      method: 'tools/call',
+      params: { name: 'diagnose_antigravity_setup', arguments: { targetDir: dir, maxDepth: -1 } },
+    })
+    assert.equal(badDepth.error.code, -32602)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('Wave 11 回归：MCP 严格 JSON-RPC 2.0 与 schema 校验阻断 fail-open 与非目录/负 ref 边界', async () => {
+  // Invalid id / params / arguments
+  const badId = await handleRpcMessage({ jsonrpc: '2.0', id: true, method: 'ping' })
+  assert.equal(badId.error.code, -32600)
+  assert.equal(badId.id, null)
+
+  const badParams = await handleRpcMessage({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: 'bad' })
+  assert.equal(badParams.error.code, -32602)
+
+  const badArgsArr = await handleRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'check_repo_hygiene', arguments: [] } })
+  assert.equal(badArgsArr.error.code, -32602)
+
+  // verify_pre_ack_ticket must reject non-array requiredInfraFiles / string requireSignature
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'oss-mcp-w11-'))
+  try {
+    const dummyTicket = path.join(tmpDir, 'ticket.json')
+    writeFileSync(dummyTicket, '{}', 'utf8')
+    const bypassAttempt = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: { name: 'verify_pre_ack_ticket', arguments: { ticketPath: dummyTicket, requiredInfraFiles: 'Dockerfile' } },
+    })
+    assert.equal(bypassAttempt.error.code, -32602)
+
+    const strBoolAttempt = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'verify_pre_ack_ticket', arguments: { ticketPath: dummyTicket, requireSignature: 'false' } },
+    })
+    assert.equal(strBoolAttempt.error.code, -32602)
+
+    // plan_speculative_merge_train rejects boolean candidate number
+    const boolNumAttempt = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'plan_speculative_merge_train', arguments: { repoRoot: tmpDir, baseRef: 'HEAD', candidates: [{ number: true }] } },
+    })
+    assert.equal(boolNumAttempt.error.code, -32602)
+
+    // Plain file passed as repoRoot fails cleanly with isError=true instead of ENOTDIR spawn crash
+    const fileAsRepo = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'check_repo_hygiene', arguments: { repoRoot: dummyTicket } },
+    })
+    assert.equal(fileAsRepo.result.isError, true)
+    assert.match(fileAsRepo.result.content[0].text, /不是目录/)
+
+    // Leading dash ref rejected
+    const dashRef = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'tools/call',
+      params: { name: 'classify_infra_surface', arguments: { repoRoot: tmpDir, baseRef: '--help' } },
+    })
+    assert.equal(dashRef.result.isError, true)
+    assert.match(dashRef.result.content[0].text, /非法 Git ref/)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+  }
+})
+
+test('v1.4.0 audit_conversation_trajectory 与红队边界回归', async () => {
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'agy-mcp-v14-'))
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'agy-mcp-out-'))
+  try {
+    const insideLog = path.join(tmpDir, 'transcript.jsonl')
+    const outsideLog = path.join(outsideDir, 'outside.jsonl')
+    const nonJsonl = path.join(tmpDir, 'notes.txt')
+    const sample =
+      JSON.stringify({
+        type: 'PLANNER_RESPONSE',
+        timestamp: '2026-12-27T00:00:00Z',
+        model: 'gemini-pro',
+        usage: { input_tokens: 2000, cache_read_tokens: 8000, output_tokens: 100 },
+      }) + '\n'
+    writeFileSync(insideLog, sample, 'utf8')
+    writeFileSync(outsideLog, sample, 'utf8')
+    writeFileSync(nonJsonl, sample, 'utf8')
+
+    // Valid call inside allowedRoot
+    const okResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 't1',
+      method: 'tools/call',
+      params: {
+        name: 'audit_conversation_trajectory',
+        arguments: { transcriptPath: insideLog, allowedRoot: tmpDir },
+      },
+    })
+    assert.equal(okResp.result.isError, false)
+    const report = JSON.parse(okResp.result.content[0].text)
+    assert.equal(report.ok, true)
+    assert.equal(report.summary.weightedCacheHitPct, 80)
+
+    // Reject escape outside allowedRoot
+    const escapeResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 't2',
+      method: 'tools/call',
+      params: {
+        name: 'audit_conversation_trajectory',
+        arguments: { transcriptPath: outsideLog, allowedRoot: tmpDir },
+      },
+    })
+    assert.equal(escapeResp.error.code, -32602)
+
+    // Reject non-.jsonl and directory
+    const badExt = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 't3',
+      method: 'tools/call',
+      params: { name: 'audit_conversation_trajectory', arguments: { transcriptPath: nonJsonl } },
+    })
+    assert.equal(badExt.error.code, -32602)
+    const dirTarget = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 't4',
+      method: 'tools/call',
+      params: { name: 'audit_conversation_trajectory', arguments: { transcriptPath: tmpDir } },
+    })
+    assert.equal(dirTarget.error.code, -32602)
+
+    // Non-string / toString:null protocolVersion & uri preserve original id and return -32602
+    const badInit = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 42,
+      method: 'initialize',
+      params: { protocolVersion: Object.assign(Object.create(null), { toString: null }) },
+    })
+    assert.equal(badInit.id, 42)
+    assert.equal(badInit.error.code, -32602)
+
+    const badUri = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 43,
+      method: 'resources/read',
+      params: { uri: ['ui://agent-delivery/cockpit.html'] },
+    })
+    assert.equal(badUri.id, 43)
+    assert.equal(badUri.error.code, -32602)
+
+    // Echoed huge URI is truncated
+    const hugeUriResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 44,
+      method: 'resources/read',
+      params: { uri: 'x'.repeat(2000) },
+    })
+    assert.equal(hugeUriResp.error.code, -32002)
+    assert.ok(hugeUriResp.error.message.length < 400)
+
+    // Negative candidate number & maxBatchSize return -32602
+    const negCand = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 45,
+      method: 'tools/call',
+      params: { name: 'plan_speculative_merge_train', arguments: { repoRoot: tmpDir, baseRef: 'HEAD', candidates: [{ number: -1 }] } },
+    })
+    assert.equal(negCand.error.code, -32602)
+
+    const negBatch = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 46,
+      method: 'tools/call',
+      params: { name: 'plan_speculative_merge_train', arguments: { repoRoot: tmpDir, baseRef: 'HEAD', candidates: [{ number: 1 }], maxBatchSize: -5 } },
+    })
+    assert.equal(negBatch.error.code, -32602)
+
+    // notifications/initialized with id returns -32600 instead of silently dropping
+    const notifWithId = await handleRpcMessage({ jsonrpc: '2.0', id: 999, method: 'notifications/initialized' })
+    assert.equal(notifWithId.id, 999)
+    assert.equal(notifWithId.error.code, -32600)
+
+    // Tool name with surrounding whitespace rejected
+    const wsTool = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 47,
+      method: 'tools/call',
+      params: { name: '  open_delivery_cockpit  ', arguments: {} },
+    })
+    assert.equal(wsTool.error.code, -32602)
+
+    // Whitespace-only repoRoot rejected on open_delivery_cockpit
+    const wsRepo = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 48,
+      method: 'tools/call',
+      params: { name: 'open_delivery_cockpit', arguments: { repoRoot: '   ' } },
+    })
+    assert.equal(wsRepo.error.code, -32602)
+
+    // JSON-RPC batch dispatch
+    const batchResp = await handleRpcMessage([
+      { jsonrpc: '2.0', id: 'b1', method: 'ping' },
+      { jsonrpc: '2.0', method: 'notifications/initialized' },
+      { jsonrpc: '2.0', id: 'b2', method: 'ping' },
+    ])
+    assert.ok(Array.isArray(batchResp))
+    assert.deepEqual(
+      batchResp.map((r) => r.id),
+      ['b1', 'b2'],
+    )
+
+    // verify_pre_ack_ticket rejects directory path with -32602
+    const ticketDir = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 49,
+      method: 'tools/call',
+      params: { name: 'verify_pre_ack_ticket', arguments: { ticketPath: tmpDir } },
+    })
+    assert.equal(ticketDir.error.code, -32602)
+
+    // NUL byte rejected
+    const nulRef = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 50,
+      method: 'tools/call',
+      params: { name: 'classify_infra_surface', arguments: { repoRoot: tmpDir, baseRef: 'HEAD\0x' } },
+    })
+    assert.equal(nulRef.error.code, -32602)
+
+    // Streaming >2MiB stdio line without newline returns -32600 cleanly
+    const overLine = spawnSync(
+      process.execPath,
+      [fileURLToPath(new URL('./agent-delivery-mcp.mjs', import.meta.url))],
+      { input: `${'a'.repeat(2 * 1024 * 1024 + 64)}\n`, encoding: 'utf8', timeout: 10000 },
+    )
+    assert.equal(overLine.status, 0, overLine.stderr)
+    const errObj = JSON.parse(overLine.stdout.trim())
+    assert.equal(errObj.error.code, -32600)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
+  }
 })

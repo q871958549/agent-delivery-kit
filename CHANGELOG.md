@@ -10,11 +10,82 @@ All notable releases of **agent-delivery-kit** are documented in this file.
 - **Skill Source Validator (`packages/dsh-kit/scripts/check-skills.mjs`)**: Zero-dependency front-matter / placeholder validation for template mode and rendered-install mode.
 
 ### Fixed
-- **GitHub auto-merge never triggered (`han-linux-refinery.mjs`)**: The Linux Refinery defaulted `requiredContext` to the Gitea-specific `DEFAULT_REQUIRED_CONTEXT`, so on a GitHub forge no check ever matched and every PR stayed in `checks_pending`. The new `resolveRequiredContext()` leaves the context unset for GitHub (overallState gate: every check must be success) while Gitea/Forgejo keep the legacy default. Explicit `--required-context` / `GITEA_REQUIRED_CONTEXT` still win. Found by dogfooding the repository's own auto-merge workflow.`
-
+- **GitHub auto-merge never triggered (`han-linux-refinery.mjs`)**: The Linux Refinery defaulted `requiredContext` to the Gitea-specific `DEFAULT_REQUIRED_CONTEXT`, so on a GitHub forge no check ever matched and every PR stayed in `checks_pending`. The new `resolveRequiredContext()` leaves the context unset for GitHub (overallState gate: every check must be success) while Gitea/Forgejo keep the legacy default. Explicit `--required-context` / `GITEA_REQUIRED_CONTEXT` still win. Found by dogfooding the repository's own auto-merge workflow.
 
 ### Changed
 - **Zero-Touch Auto-Merge Pipeline (`.github/workflows/refinery.yml`)**: The repository now dogfoods `packages/gitea-refinery-kit` against GitHub. A PR whose CI checks are all green is squash-merged and its branch deleted automatically (triggered by `workflow_run` on CI completion plus a 10-minute reconcile schedule). Fork PRs and PRs labeled `hotfix`/`do-not-merge`/`blocked`/`hold`/`wip`/`manual-merge` are excluded; the EF migration freeze gate still applies.
+
+## [1.4.0] - 2026-12-27
+
+### Added
+- **Streaming Trajectory Forensics Engine (`scripts/antigravity-trajectory.mjs` / `agent-delivery agy-trajectory`)**: Zero-dependency `node:readline` streaming JSONL analyzer with bounded memory (<30MB on 100MB+ logs), computing weighted KV-cache hit %, 4-dimension cache-bust attribution (model switches, idle TTL cliffs, post-compaction duplicate reads, `>=20KB` tool outputs), self-correction retry spirals, Top-N token spike steps, and actionable prescriptions for `hooks.json`, `.antigravityignore`, and `run_workflow`.
+- **13th Read-Only MCP Tool (`audit_conversation_trajectory`)**: Exposed streaming `.jsonl` forensics in `mcp/agent-delivery-mcp.mjs` with strict regular-file `.jsonl` verification, NUL/length guards, and optional `allowedRoot` realpath containment enforcement.
+- **Field Manual Vol. 6 (`packages/antigravity-kit/docs/06-empirical-cache-and-compaction-physics.md`)**: Empirical engineering guide detailing KV-cache physics, compaction cliffs, retry-spiral diagnostics, and streaming forensics workflows.
+
+### Fixed
+- **`workflow-lint.mjs` & `antigravity-lint.mjs` Red-Team Hardening**: Replaced recursive AST visitors with explicit iterative stacks + `RecursionError` diagnostics and single-pass `ast.walk()`; capped findings per file (`500`) and stopped silent fallback on probe runtime errors (`ENOBUFS`/`ETIMEDOUT`); replaced `O(N^2)` lexical `parenDepthAt` with `O(N)` precomputed bracket/depth tables; caught `EACCES` across `readdirSync`/`readFileSync` paths for valid `--json` output; unified `parseJsonc` + BOM stripping across `hooks.json`, `mcp_config.json`, `skills.json`, `plugins.json`, and `sidecar.json` while suppressing duplicate `RB001` JSON errors; ignored unrelated non-`.py` dangling symlinks; added contained symlinked-file discovery with dedup + directory/size/time caps; handled `entry.path === '.'` cleanly in `check-agent-context-budget.mjs`; allowed optional determiners before `ask_question` in negation checks.
+- **`antigravity-migrate.mjs`, `antigravity-scaffold.mjs` & `antigravity-mcp-app.mjs` Red-Team Hardening**: Enforced `lstat`/`realpath` containment and ancestor writability preflight with rollback on failure across writes, backups, and unlinks; resolved artifact paths from `realRoot`/`realTarget`; preserved original `AGENTS.md` via `.agents/backups/AGENTS.md.bak` across re-runs and fixed `budget_trim` duplicate heading drops; deduplicated hooks by canonical normalized spec JSON across suffixed keys and slugified hook keys; validated plugin `name` (strict kebab-case `<=63` chars) and `logo` traversal; rejected external/traversal `teamSkillsPath` by default; hardened generated Node/Python MCP app default data dirs (`0700`, `O_EXCL`/`wx` `0600`, non-symlink checks) and repaired executable mode drift; sanitized ANSI/control characters in errors and emitted structured JSON errors in `antigravity-migrate --json`.
+- **`mcp/agent-delivery-mcp.mjs` & Hygiene Ratchet Red-Team Hardening**: Replaced `readline` with a streaming byte-bounded line reader (`MAX_STDIO_LINE_BYTES = 2 MiB`); separated JSON parse errors (`-32700`) from handler errors (`-32603` preserving `id`); enforced strict string checks (`protocolVersion`, `uri`, NUL, `maxLength`), echoed-value truncation, `minimum: 1` schema guards with `rpcCode` propagation, `notifications/initialized` with `id` rejection, JSON-RPC 2.0 batch dispatch (capped at 50), strict tool-name whitespace checks, single-pass `lintAntigravity` reuse inside `buildCockpitSnapshot`, and `stdio`/`timeout` isolation on `git ls-files` in `check-repo-hygiene-ratchet.mjs`.
+
+## [1.3.0] - 2026-12-27
+
+### Added
+- **Unified 0–100 Readiness Doctor (`scripts/antigravity-doctor.mjs` / `agent-delivery agy-doctor`)**: Zero-dependency health & maturity diagnostics aggregating 20K/24KB rules budget (25 pts), depth-3 `.antigravityignore` isolation (20 pts), `agy-lint` customization contracts (25 pts), `workflow-lint` Python safety (15 pts), and pure-local `<50ms` MCP transport/binary readiness (15 pts), with S/A/B/C/D grades, JSON/Markdown output, and ROI-sorted `recommendedActions`.
+- **12th Read-Only MCP Tool & Cockpit Score Badge (`diagnose_antigravity_setup`)**: Exposed the unified doctor via `mcp/agent-delivery-mcp.mjs`, enriched `open_delivery_cockpit` / `cockpit_refresh_audit` snapshots with `agyDoctor` summaries, and rendered a topbar score badge inside `mcp/assets/delivery-cockpit.html`.
+- **Headless Python SDK CI Eval Harness (`templates/antigravity-sdk-eval.py`, `scripts/antigravity-sdk-harness.mjs` / `agent-delivery agy-sdk-harness`)**: Dual-mode evaluator (Live `google-antigravity` SDK + Offline Mock Contract) with strict schema validation, read-only `LocalAgentConfig` defaults, JUnit XML/JSON reporting, GitHub/Gitea Actions workflow templates, and symlink/`O_NOFOLLOW` write guards (dry-run default).
+- **Field Manual Vol. 5 (`packages/antigravity-kit/docs/05-python-sdk-headless-ci-evals.md`)**: Sanitized guide covering headless Python SDK CI evals, streaming assertions, safety defaults, and offline contract gates.
+
+### Fixed
+- **Self-Repo Hygiene & Doc/Skill Drift**: Added `antigravity-` and `workflow-` prefixes to `STANDARD_TOP_SCRIPT_RE` in `check-repo-hygiene-ratchet.mjs` (zero self-repo hygiene violations) and resolved 11 doc/skill drift items across `docs/01`, `docs/02`, `docs/04`, `agy-context-hygiene`, and `hooks_cookbook.md` against official builtin contracts.
+- **Red-Team Security & Edge-Case Hardening**: Blocked intra-root/sibling symlink escapes and added `O_NOFOLLOW` + two-phase validation + dry-run counter separation (`wouldCreate`/`wouldOverwrite`) in `antigravity-sdk-harness.mjs`; added `${PLUGIN_ROOT}` and workspace containment checks, Chinese fullwidth colon path extraction, documented `trigger: model_decision` advice, shell-quoted `workflow-lint` recommendations, and Windows/POSIX path fixes in `antigravity-doctor.mjs`; rejected empty `--target=` in both CLIs; rejected non-finite `Infinity`/`NaN` timeouts and added sibling task cancellation cleanup in `templates/antigravity-sdk-eval.py`.
+
+## [1.2.0] - 2026-12-26
+
+### Added
+- **SEP-1865 MCP App Plugin Scaffolder (`scripts/antigravity-mcp-app.mjs` / `agent-delivery agy-mcp-app`)**: Zero-dependency plugin generator defaulting to dry-run preview with `--name`, `--title`, `--runtime node|python`, `--target`, `--apply`, `--force`, and `--json`. Emits allowlisted `plugin.json`, `${PLUGIN_ROOT}`/`${PLUGIN_DATA}` `mcp_config.json`, stdlib JSON-RPC 2.0 stdio servers (`ui://` + status summary resources, `open_<snake_name>` entrypoint, app-only persistent state tools), and CSP-safe self-contained `assets/app.html` passing strict `agy-lint` 100/100.
+
+### Changed
+- **Monorepo Depth-3 Ignore Detection (`scripts/antigravity-ignore.mjs`)**: Upgraded stack detection and ignore auditing to safe recursive traversal (`maxDepth = 3`, skipping heavy/noise dirs, symlink directories, `ELOOP`, and cycles) and added recursive high-noise patterns including `**/.next/`, `**/*.js.map`, `**/TestResults/`, `**/target/`, `**/target-*/`, `**/.vs/`, `**/dist/`, `**/build/`, `**/.nuxt/`, `**/.turbo/`, `**/.vite/`, `**/coverage/`, `**/venv/`, and `**/.conda/`.
+
+### Fixed
+- **Five `run_workflow` Blueprints Fuzz Hardening (`packages/antigravity-kit/skills/agy-workflow-orchestration/scripts/*.py`)**: Hardened `competing_hypotheses_debug.py` (empty/all-CLEARED trajectories, `ToolError` degradation, evidence guardrails, path escaping, single-hypothesis mode), `safe_layered_refactor.py` (circular dependency rejection, malformed payloads, cycle-safe JSON), `pr_multi_angle_gate.py` (diff/payload truncation, case-insensitive severity normalization with highest-severity dedupe, 0-finding fast pass skipping `chief_editor`), `flaky_test_isolator.py` (cold-start fallback, honesty guardrails when all 3 sandboxes fail to reproduce, `max_attempts` clamped to `1..50`), and `doc_code_drift_hunter.py` (CommonMark fence parsing, placeholder/example filtering, hard fan-out batch caps at 200 contracts / 16 batches / 4–8 wave concurrency). Added automated boundary regression assertions to `packages/antigravity-kit/skills/workflows-pack.test.mjs`.
+
+## [1.1.0] - 2026-12-26
+
+### Added
+- **Progressive Workspace Scaffolder (`scripts/antigravity-scaffold.mjs` / `agent-delivery agy-scaffold`)**: Zero-dependency scaffolder defaulting to dry-run preview across `minimal`, `standard`, and `full` profiles to generate lean `AGENTS.md`, protojson-compliant `.agents/hooks.json` + scripts, optional `.agents/skills.json` + stack verification skills, and stack-aware `.antigravityignore` with symlink/non-overwrite guards.
+- **Progressive-Disclosure Migrator (`scripts/antigravity-migrate.mjs` / `agent-delivery agy-migrate`)**: Converts bloated `CLAUDE.md`/`.cursorrules`/`.windsurfrules`/`AGENTS.md` files into lean `<4KB` `AGENTS.md` + `.agents/skills/<slug>/SKILL.md` + `references/`, upgrades legacy `.agent/workflows/*.md`, normalizes `hooks.json`/`plugin.json` contracts, and saves lossless `.agents/backups/*.bak` backups on `--apply`.
+- **Read-Only MCP Migration Planner (`plan_antigravity_migration`)**: Exposed as the 11th MCP tool in `mcp/agent-delivery-mcp.mjs`, strictly enforcing dry-run preview (`apply: false, dryRun: true`) and rejecting write-capable parameters via schema validation.
+- **4-Volume Antigravity Engineering Field Manual (`packages/antigravity-kit/docs/01..04`)**: Added sanitized open-source guides covering context economics & 20K budget (`01`), lifecycle hooks harness engineering (`02`), dynamic `run_workflow`/subagent patterns (`03`), and SEP-1865 MCP Apps, `ConversationService`, sidecars & Python SDK (`04`), indexed from `packages/antigravity-kit/README.md`.
+
+## [1.0.0] - 2026-12-26
+
+### Added
+- **Full-Stack Antigravity Customization Linter (`scripts/antigravity-lint.mjs` / `agent-delivery agy-lint`)**: Zero-dependency facade unifying hooks (`HK001`–`HK008`), plugins/MCP/discovery JSON configs (`PL001`–`PL004`, `MC001`, `JS001`), sidecars/skills (`SC001`–`SC003`, `SK001`–`SK002`), workflow scripts (`WF001`–`WF008`), and the Antigravity 20K/24KB rules budget (`RB001`–`RB002`), returning a 0–100 score, graded findings, and remediation suggestions.
+- **MCP Tool & Cockpit Diagnostics Card (`lint_antigravity_customizations`)**: Exposed the linter as the 10th MCP tool (read-only) and rendered an `agy-lint` silent-failure diagnostics card inside `mcp/assets/delivery-cockpit.html`.
+
+### Fixed
+- **Plugin Manifest Allowlist Alignment (`packages/antigravity-kit/plugin.json`)**: Removed the non-allowlisted `keywords` top-level key so `packages/antigravity-kit` passes strict `PL001` validation with 0 errors and 0 warnings.
+
+## [0.9.0] - 2026-12-26
+
+### Added
+- **Five Reusable `run_workflow` Blueprints**: Added `competing_hypotheses_debug.py`, `doc_code_drift_hunter.py`, `flaky_test_isolator.py`, `pr_multi_angle_gate.py`, and `safe_layered_refactor.py` under `packages/antigravity-kit/skills/agy-workflow-orchestration/scripts/` with contract tests.
+- **AST-Backed `workflow-lint` CLI (`scripts/workflow-lint.mjs` / `agent-delivery workflow-lint`)**: Detects workflow syntax errors, forbidden imports, missing schemas, handle misuse, invalid workspaces, unawaited calls, `ask_question` calls, and missing lightweight model tiers (`WF001`–`WF008`).
+
+## [0.8.0] - 2026-12-26
+
+### Added
+- **SEP-1865 Delivery Governance MCP App UI (`mcp/assets/delivery-cockpit.html`)**: Added interactive zero-external-dependency governance cockpit (`open_delivery_cockpit` / `cockpit_refresh_audit`) covering 20K rules pool, 24KB truncation caps, `.antigravityignore` stack coverage, repo hygiene ratchet, and live diff risk lookup.
+
+### Changed
+- **Cross-Platform Hook & Budget Hardening**: Hardened `packages/antigravity-kit` guard/coach hooks, `check-agent-context-budget.mjs`, `antigravity-ignore.mjs`, and `check-kit-drift.mjs` across Linux/Windows.
+
+## [0.7.0] - 2026-12-26
+
+### Added
+- **Antigravity 20K Rules Budget Audit & Stack-Aware `.antigravityignore` CLI**: Extended `check-agent-context-budget.mjs` with 24,000-byte per-file expansion checks and 20,000-token rules pool estimates; added `scripts/antigravity-ignore.mjs` and `agent-delivery antigravity-ignore`.
+- **Portable Mastery Skills**: Added `agy-context-hygiene`, `agy-lifecycle-hooks`, and `agy-workflow-orchestration` skills under `packages/antigravity-kit/skills/` and deduplicated `PreInvocation` reminders with 0-based `invocationNum` handling.
 
 ## [0.6.2] - 2026-12-26
 
