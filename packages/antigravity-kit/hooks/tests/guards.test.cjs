@@ -693,6 +693,10 @@ test('v1.5.0 red-team hardening: guard-secrets lexer, fail-closed, redaction, ta
   assert.equal(evaluateFileAccess('/repo/.env.local', 'read_file'), '.env.local');
   assert.equal(evaluateFileAccess('/repo/.env.example', 'read_file'), null);
   assert.equal(evaluateFileAccess('/repo/packages/antigravity-kit/hooks/guard-secrets.cjs', 'edit_file'), 'protected-guard-config');
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs', 'edit_file'), 'protected-guard-config');
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/timmy-agent-kit/scripts/ops_metrics.py', 'edit_file'), null);
+  assert.equal(evaluateCommand('rm ~/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs'), 'protected-guard-config');
+  assert.equal(evaluateCommand('touch ~/.gemini/config/plugins/timmy-agent-kit/scripts/ops_metrics.py'), null);
 
   // Fail-closed on invalid JSON and argsParseError
   assert.equal(handleHookEvent('{broken', false).decision, 'deny');
