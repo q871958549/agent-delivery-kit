@@ -7,6 +7,8 @@
  */
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const {
   extractCommandLine,
   extractFilePath,
@@ -88,11 +90,11 @@ const WRITE_OR_MUTATE_COMMANDS = new Set([
 ]);
 
 const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'eval', 'cmd', 'cmd.exe', 'pwsh', 'powershell']);
-const PROTECTED_CONFIG_MARKERS = [
-  '.config/antigravity-kit/local.env.json',
-  'packages/antigravity-kit/hooks/',
-  'packages/antigravity-kit/hooks.json',
-  '/.gemini/config/plugins/antigravity-kit/',
+const PROTECTED_RUNTIME_DIRS = [
+  '/.gemini/config/plugins/antigravity-kit',
+];
+const PROTECTED_RUNTIME_FILES = [
+  '/.config/antigravity-kit/local.env.json',
 ];
 
 const SECRET_OUTPUT_PATTERNS = [
@@ -358,20 +360,47 @@ function findPatternInTokens(tokens, patterns) {
   return null;
 }
 
-function isProtectedConfigPath(rawPath) {
-  const norm = normalizeForMatch(rawPath);
-  if (!norm) return false;
-  return PROTECTED_CONFIG_MARKERS.some((marker) => {
-    if (marker.endsWith('/')) return norm.includes(marker);
-    return norm.endsWith(marker) || norm.includes(`${marker}.`);
-  });
+function normalizeRuntimePath(rawPath, cwd = '') {
+  let clean = String(rawPath ?? '').trim().replace(/^['"]+|['"]+$/g, '');
+  if (!clean) return '';
+  const home = String(os.homedir() || '/home/user').replace(/\\/g, '/');
+  const expandHome = (val) =>
+    String(val)
+      .replace(/\$\{HOME\}/gi, home)
+      .replace(/%USERPROFILE%/gi, home)
+      .replace(/\$HOME(?=$|[\\/])/g, home)
+      .replace(/^~(?=$|[\\/])/, home)
+      .replace(/\\/g, '/')
+      .replace(/\/+/g, '/');
+
+  let expanded = expandHome(clean);
+  if (cwd && !expanded.startsWith('/') && !/^[a-zA-Z]:\//.test(expanded)) {
+    const cleanCwd = expandHome(String(cwd).trim().replace(/^['"]+|['"]+$/g, ''));
+    if (cleanCwd) {
+      expanded = `${cleanCwd.replace(/\/+$/, '')}/${expanded}`.replace(/\/+/g, '/');
+    }
+  }
+  let norm = path.posix.normalize(expanded).toLowerCase();
+  if (norm.length > 1 && norm.endsWith('/')) {
+    norm = norm.replace(/\/+$/, '') || '/';
+  }
+  return norm.startsWith('/') || /^[a-z]:\//.test(norm) ? norm : `/${norm}`;
 }
 
-function isTamperingProtectedConfig(seg, rawCmd) {
+function isProtectedConfigPath(rawPath, cwd = '') {
+  const probe = normalizeRuntimePath(rawPath, cwd);
+  if (!probe) return false;
+  if (PROTECTED_RUNTIME_DIRS.some((dir) => probe === dir || probe.endsWith(dir) || probe.includes(`${dir}/`))) {
+    return true;
+  }
+  return PROTECTED_RUNTIME_FILES.some((file) => probe.endsWith(file) || probe.includes(`${file}.`));
+}
+
+function isTamperingProtectedConfig(seg, rawCmd, cwd = '') {
   const body = stripLeadingAssignments(seg);
   if (body.length === 0) return false;
   const base = extractBaseName(body[0]);
-  const hasProtectedArg = body.some((t) => isProtectedConfigPath(t));
+  const hasProtectedArg = body.some((t) => isProtectedConfigPath(t, cwd));
   if (hasProtectedArg) {
     if (WRITE_OR_MUTATE_COMMANDS.has(base)) return true;
     if (base === 'sed' && body.some((t) => /^-i/i.test(t))) return true;
@@ -383,8 +412,8 @@ function isTamperingProtectedConfig(seg, rawCmd) {
   for (let i = 0; i < body.length; i += 1) {
     const tok = body[i];
     if (tok === '>' || tok === '>>' || tok === '1>' || tok === '2>') {
-      if (i + 1 < body.length && isProtectedConfigPath(body[i + 1])) return true;
-    } else if (/^[12]?>>?/.test(tok) && isProtectedConfigPath(tok.replace(/^[12]?>>?/, ''))) {
+      if (i + 1 < body.length && isProtectedConfigPath(body[i + 1], cwd)) return true;
+    } else if (/^[12]?>>?/.test(tok) && isProtectedConfigPath(tok.replace(/^[12]?>>?/, ''), cwd)) {
       return true;
     }
   }
@@ -449,8 +478,8 @@ function evaluateCommand(cmd, options = {}, _depth = 0) {
       const body = stripLeadingAssignments(seg);
       if (body.length === 0) continue;
 
-      // 1. Protect hook scripts and local.env.json from agent tampering
-      if (isTamperingProtectedConfig(seg, cmd)) {
+      // 1. Protect runtime plugin directory and local.env.json from silent agent tampering
+      if (isTamperingProtectedConfig(seg, cmd, options.cwd || '')) {
         return 'protected-guard-config';
       }
 
@@ -529,7 +558,7 @@ function evaluateFileAccess(filePath, toolName, options = {}) {
   if (isHookDisabled(cfg, 'guard-secrets')) return null;
 
   if (toolName === 'write_file' || toolName === 'edit_file') {
-    if (isProtectedConfigPath(raw)) {
+    if (isProtectedConfigPath(raw, options.cwd || '')) {
       return 'protected-guard-config';
     }
     return null;
@@ -610,9 +639,16 @@ function handleHookEvent(raw, isPostPhase) {
     return {};
   }
 
+  const cwd = event.cwd || event.workingDirectory || '';
   if (tc.name === 'run_command') {
     const cmd = extractCommandLine(tc.args);
-    const hit = evaluateCommand(cmd, { cwd: event.cwd || event.workingDirectory || '' });
+    const hit = evaluateCommand(cmd, { cwd });
+    if (hit === 'protected-guard-config') {
+      return {
+        decision: 'force_ask',
+        reason: '修改已生效的运行态插件或 local.env.json 配置需你点一次确认放行（无需关闭插件；开源源码仓不受此限制）。',
+      };
+    }
     if (hit) {
       return {
         decision: 'deny',
@@ -623,7 +659,13 @@ function handleHookEvent(raw, isPostPhase) {
     }
   } else if (tc.name === 'read_file' || tc.name === 'write_file' || tc.name === 'edit_file') {
     const fp = extractFilePath(tc.args);
-    const hit = evaluateFileAccess(fp, tc.name);
+    const hit = evaluateFileAccess(fp, tc.name, { cwd });
+    if (hit === 'protected-guard-config') {
+      return {
+        decision: 'force_ask',
+        reason: '修改已生效的运行态插件或 local.env.json 配置需你点一次确认放行（无需关闭插件；开源源码仓不受此限制）。',
+      };
+    }
     if (hit) {
       return {
         decision: 'deny',
