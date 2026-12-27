@@ -62,6 +62,41 @@ test('loadKitConfig merges user overrides and expands home paths', () => {
   assert.equal(loaded.contextThresholds.stepDepthInterval, 400);
   assert.deepEqual(loaded.disabledHooks, []);
   assert.deepEqual(loaded.commandSlimming, { enabled: false, maxLines: 80, maxBytes: 6144 });
+  assert.deepEqual(loaded.quotaControl, {
+    watermarkPath: '',
+    creditLedgerPath: '',
+    elevatedReadThreshold: 4,
+    elevatedBurstThreshold: 5,
+    elevatedSearchThreshold: 3,
+    creditFallbackThresholdUsd: 95,
+  });
+});
+
+test('quotaControl merges overrides and expands home paths', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-cfg-quota-'));
+  const cfgPath = path.join(dir, 'local.env.json');
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({
+      quotaControl: {
+        watermarkPath: '~/runtime/watermark.json',
+        creditLedgerPath: '~/runtime/credit.json',
+        elevatedReadThreshold: 3,
+        elevatedBurstThreshold: 4,
+        elevatedSearchThreshold: 2,
+        creditFallbackThresholdUsd: 80,
+      },
+    }),
+    'utf8'
+  );
+
+  const loaded = loadKitConfig({ configPath: cfgPath });
+  assert.equal(loaded.quotaControl.watermarkPath, path.join(os.homedir(), 'runtime', 'watermark.json'));
+  assert.equal(loaded.quotaControl.creditLedgerPath, path.join(os.homedir(), 'runtime', 'credit.json'));
+  assert.equal(loaded.quotaControl.elevatedReadThreshold, 3);
+  assert.equal(loaded.quotaControl.elevatedBurstThreshold, 4);
+  assert.equal(loaded.quotaControl.elevatedSearchThreshold, 2);
+  assert.equal(loaded.quotaControl.creditFallbackThresholdUsd, 80);
 });
 
 test('disabledHooks normalization, isHookDisabled, and commandSlimming overrides work cleanly', () => {

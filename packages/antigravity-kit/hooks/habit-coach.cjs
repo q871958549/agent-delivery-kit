@@ -6,8 +6,8 @@
  *   A. 压缩后原位续接锚点：检测到新 CHECKPOINT step 时注入 1 次实时 git 工作区锚点（可选附加外部认领/PR 锚点）；
  *   B. 长会话静音防膨胀与步深自控：高水位或长步深仅向模型注入内部卸载守卫，上下文压缩交由平台自动完成，
  *      严禁向用户输出 /compact 提醒或劝说新开会话；
- *   C. 首轮现代路由微教练：invocationNum === 0/1 时命中高阶场景注入简洁提示（默认关闭；AGY_HOOK_ENABLE_USER_MARKDOWN=1
- *      时为规避宿主 protobuf scrubber 对 systemMessage.metadata 的 panic，会并入 systemMessage.systemMessage，消耗少量 System Token）。
+ *   C. 首轮现代路由微教练：兼容 Antigravity 0-based invocationNum（0 或 1，同回合跟进自动节流）命中高阶场景注入简洁提示
+ *      （默认关闭；AGY_HOOK_ENABLE_USER_MARKDOWN=1 时为规避宿主 protobuf scrubber 对 systemMessage.metadata 的 panic，会并入 systemMessage.systemMessage）。
  */
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
@@ -509,7 +509,7 @@ function evaluateHabitCoach(event, options = {}) {
       }
     }
 
-    // C. 首轮现代路由微教练（可选开启）
+    // C. 首轮现代路由微教练（可选开启；兼容 0-based invocationNum === 0 与 1，记录 sawZeroInv 避免同回合跟进重复触发）
     const rawInv = event.invocationNum;
     const hasInvNum = rawInv !== undefined && rawInv !== null && rawInv !== '' && typeof rawInv !== 'boolean';
     const invNum = hasInvNum ? Number(rawInv) : NaN;

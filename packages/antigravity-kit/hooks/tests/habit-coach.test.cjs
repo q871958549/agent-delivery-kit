@@ -244,11 +244,11 @@ test('disabledHooks 支持整钩禁用与仅保留锚点而关闭 context-guard�
   assert.doesNotMatch(anchorMsg, /\[防上下文膨胀守卫\]/);
   assert.doesNotMatch(anchorMsg, /\[长会话步深软刹车\]/);
 
-  // 3) invNum === 1 + enableUserMarkdown=true 也绝不写入 systemMessage.metadata
-  const tipMsg = evaluateHabitCoach(
+  // 3) invNum === 0 (0-based 首轮) 触发微提示，紧接着 invNum === 1 / 2 跟进调用自动节流，且绝不写入 systemMessage.metadata
+  const tipZero = evaluateHabitCoach(
     {
-      conversationId: 'conv-first-turn',
-      invocationNum: 1,
+      conversationId: 'conv-first-turn-zero',
+      invocationNum: 0,
       lastUserInput: '帮我重新设计整个状态机架构方案',
     },
     {
@@ -257,9 +257,54 @@ test('disabledHooks 支持整钩禁用与仅保留锚点而关闭 context-guard�
       enableUserMarkdown: true,
     }
   );
-  assert.equal(tipMsg.injectSteps?.length, 1);
-  assert.equal(tipMsg.injectSteps[0].systemMessage.metadata, undefined);
-  assert.match(tipMsg.injectSteps[0].systemMessage.systemMessage, /习惯微提示/);
+  assert.equal(tipZero.injectSteps?.length, 1);
+  assert.equal(tipZero.injectSteps[0].systemMessage.metadata, undefined);
+  assert.match(tipZero.injectSteps[0].systemMessage.systemMessage, /习惯微提示/);
+
+  const followUpOne = evaluateHabitCoach(
+    {
+      conversationId: 'conv-first-turn-zero',
+      invocationNum: 1,
+      lastUserInput: '帮我重新设计整个状态机架构方案',
+    },
+    {
+      statePath: path.join(dir, 'state3.json'),
+      nowMs: 3_005_000,
+      enableUserMarkdown: true,
+    }
+  );
+  assert.deepEqual(followUpOne, {});
+
+  const followUpTwo = evaluateHabitCoach(
+    {
+      conversationId: 'conv-first-turn-other',
+      invocationNum: 2,
+      lastUserInput: '帮我重新设计整个状态机架构方案',
+    },
+    {
+      statePath: path.join(dir, 'state3.json'),
+      nowMs: 9_900_000,
+      enableUserMarkdown: true,
+    }
+  );
+  assert.deepEqual(followUpTwo, {});
+
+  // 4) invNum === 1 也保持兼容
+  const tipOne = evaluateHabitCoach(
+    {
+      conversationId: 'conv-first-turn-one',
+      invocationNum: 1,
+      lastUserInput: '帮我重新设计整个状态机架构方案',
+    },
+    {
+      statePath: path.join(dir, 'state4.json'),
+      nowMs: 4_000_000,
+      enableUserMarkdown: true,
+    }
+  );
+  assert.equal(tipOne.injectSteps?.length, 1);
+  assert.equal(tipOne.injectSteps[0].systemMessage.metadata, undefined);
+  assert.match(tipOne.injectSteps[0].systemMessage.systemMessage, /习惯微提示/);
 });
 
 test('isSiblingContextGuardActive 支持兄弟插件自动退让去重并可被显式强制覆盖', () => {

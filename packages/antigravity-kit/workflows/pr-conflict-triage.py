@@ -12,6 +12,12 @@ repo_root = str(args.get("repo_root") or (WORKSPACES[0] if WORKSPACES else "."))
 base_ref = str(args.get("base_ref") or "origin/main").strip()
 status_file = str(args.get("status_file") or "").strip()
 explicit_branches = [str(b).strip() for b in (args.get("branches") or []) if str(b).strip()]
+workflow_tokens = {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cache_read_tokens": 0,
+    "total_tokens": 0,
+}
 
 
 def _run_merge_tree(root: str, base: str, branch: str) -> dict:
@@ -51,7 +57,7 @@ conflicted = [c for c in candidates if c.get("conflicted")]
 log(f"Inspected {len(candidates)} branch(es); conflicted={len(conflicted)} against {base_ref}")
 
 if not conflicted:
-    print(json.dumps({"total": len(candidates), "conflicted": 0, "plans": []}, ensure_ascii=False, indent=2))
+    print(json.dumps({"total": len(candidates), "conflicted": 0, "plans": [], "workflowTokens": workflow_tokens}, ensure_ascii=False, indent=2))
 else:
     TRIAGE_SCHEMA = {
         "type": "object",
@@ -75,7 +81,27 @@ Inspect touched files with `git -C "{repo_root}" diff --name-only {base_ref}...o
 Never modify files or git refs. Call `finish` with the JSON summary."""
         return agent(prompt, schema=TRIAGE_SCHEMA, role=f"Triage {item['branch']}", type_name="research", model="flash")
 
-    plans = await parallel(conflicted, triage_branch)
+    _budget_scope = []
+
+    async def _run_conflict_triage(scope):
+        _budget_scope.append(scope)
+        return await parallel(conflicted, triage_branch)
+
+    try:
+        plans = await with_budget(
+            _run_conflict_triage,
+            max_tokens=int(args.get("max_tokens") or max(600_000, len(conflicted) * 450_000)),
+            max_agents=max(2, len(conflicted) + 1),
+            max_seconds=int(args.get("max_seconds") or 300),
+        )
+    except BudgetExceeded as e:
+        log(f"[BUDGET_EXCEEDED] {e}")
+        raise
+    _usage = tokens_used(_budget_scope[0]) if _budget_scope else {}
+    for _k in ("input_tokens", "output_tokens", "cache_read_tokens", "total_tokens"):
+        workflow_tokens[_k] += int(_usage.get(_k, 0) or 0)
+    log(f"  [budget] workflow tokens={_usage.get('total_tokens', 0)} (cache_read={_usage.get('cache_read_tokens', 0)})")
+
     for p in plans:
         log(f"- {p['branch']} [{p['complexity']}]: {', '.join(p['conflicting_files'][:5])}")
-    print(json.dumps({"total": len(candidates), "conflicted": len(conflicted), "plans": plans}, ensure_ascii=False, indent=2))
+    print(json.dumps({"total": len(candidates), "conflicted": len(conflicted), "plans": plans, "workflowTokens": workflow_tokens}, ensure_ascii=False, indent=2))

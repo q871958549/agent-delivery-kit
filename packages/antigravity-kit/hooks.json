@@ -36,7 +36,47 @@
         ]
       },
       {
+        "matcher": "swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-subagent-model-guard.cjs",
+            "timeout": 8
+          }
+        ]
+      },
+      {
         "matcher": "read_file",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-read-flood-guard.cjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "grep_search",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-read-flood-guard.cjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "find_by_name",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./hooks/pre-read-flood-guard.cjs",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "list_dir",
         "hooks": [
           {
             "type": "command",

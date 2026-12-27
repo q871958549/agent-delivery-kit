@@ -87,6 +87,14 @@ All notable releases of **agent-delivery-kit** are documented in this file.
 - **Antigravity 20K Rules Budget Audit & Stack-Aware `.antigravityignore` CLI**: Extended `check-agent-context-budget.mjs` with 24,000-byte per-file expansion checks and 20,000-token rules pool estimates; added `scripts/antigravity-ignore.mjs` and `agent-delivery antigravity-ignore`.
 - **Portable Mastery Skills**: Added `agy-context-hygiene`, `agy-lifecycle-hooks`, and `agy-workflow-orchestration` skills under `packages/antigravity-kit/skills/` and deduplicated `PreInvocation` reminders with 0-based `invocationNum` handling.
 
+## [0.6.2] - 2026-12-26
+
+### Added
+- **Frontier Display Model Auto-Downgrade (`pre-subagent-model-guard.cjs`)**: Added `FRONTIER_DISPLAY_MODEL_RE` (`Neon`/`Carbon`/`Helium`/`Orchestrator`) and `LIGHT_DISPLAY_MODEL_RE` (`Hydrogen`) so unannotated frontier display models automatically downgrade via `PreToolUse.overwrite` to `flash` / `flash_lite`.
+- **Zero-Turn Command Auto-Bounding (`pre-command-bloat-guard.cjs`)**: Added `tryBuildAutoBoundedCommand` to rewrite standalone unbounded `git log` / `git -C <dir> log` calls to `-n 30 --oneline` via `PreToolUse.overwrite` at high context, while passing retries untouched inside the 10-minute cooldown.
+- **0-Based `PreInvocation` Compatibility (`habit-coach.cjs`)**: Supported both `invocationNum === 0` and `1` for first-turn coaching with follow-up turn throttling.
+- **Workflow Token Budgets & Error Slicing (`workflows/*.py`)**: Wrapped dynamic `parallel()` stages with `with_budget(...)` + `tokens_used(...)` telemetry, and added `await trajectory(tools=["run_command"], last=12)` redacted error slicing to `ci-failure-diagnose.py`.
+
 ## [0.6.1] - 2026-12-10
 
 ### Added
