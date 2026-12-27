@@ -687,16 +687,40 @@ test('v1.5.0 red-team hardening: guard-secrets lexer, fail-closed, redaction, ta
   assert.equal(evaluateCommand('alias g=git; g add .env.prod'), 'git-alias-bypass');
   assert.equal(evaluateCommand('cat .env.production'), '.env.production');
   assert.equal(evaluateCommand('rm ~/.config/antigravity-kit/local.env.json'), 'protected-guard-config');
-  assert.equal(evaluateCommand('echo "{}" > packages/antigravity-kit/hooks.json'), 'protected-guard-config');
+  assert.equal(evaluateCommand('echo "{}" > packages/antigravity-kit/hooks.json'), null);
+  assert.equal(evaluateCommand('rm -rf ~/.gemini/config/plugins/antigravity-kit'), 'protected-guard-config');
+  assert.equal(evaluateCommand('rm ~/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs'), 'protected-guard-config');
+  assert.equal(evaluateCommand('rm ~/.gemini/config/plugins/custom-plugin/scripts/ops_metrics.py'), null);
 
-  // read_file / write_file / edit_file checks
+  // read_file / write_file / edit_file checks (source repo unrestricted; runtime normalized)
   assert.equal(evaluateFileAccess('/repo/.env.local', 'read_file'), '.env.local');
   assert.equal(evaluateFileAccess('/repo/.env.example', 'read_file'), null);
-  assert.equal(evaluateFileAccess('/repo/packages/antigravity-kit/hooks/guard-secrets.cjs', 'edit_file'), 'protected-guard-config');
+  assert.equal(evaluateFileAccess('/repo/packages/antigravity-kit/hooks/guard-secrets.cjs', 'edit_file'), null);
   assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs', 'edit_file'), 'protected-guard-config');
-  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/timmy-agent-kit/scripts/ops_metrics.py', 'edit_file'), null);
-  assert.equal(evaluateCommand('rm ~/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs'), 'protected-guard-config');
-  assert.equal(evaluateCommand('touch ~/.gemini/config/plugins/timmy-agent-kit/scripts/ops_metrics.py'), null);
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit', 'write_file'), 'protected-guard-config');
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/other/../antigravity-kit/hooks.json', 'edit_file'), 'protected-guard-config');
+  assert.equal(evaluateFileAccess('hooks/guard-secrets.cjs', 'edit_file', { cwd: '/home/user/.gemini/config/plugins/antigravity-kit' }), 'protected-guard-config');
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/custom-plugin/scripts/ops_metrics.py', 'edit_file'), null);
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit-extra/hooks/guard-secrets.cjs', 'edit_file'), null);
+  assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit/../custom-plugin/a.js', 'edit_file'), null);
+
+  // Tiered decisions: force_ask for runtime config/plugin, deny for real secrets
+  assert.equal(
+    handleHookEvent(JSON.stringify({ toolCall: { name: 'edit_file', args: { Path: '/home/user/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs' } } }), false).decision,
+    'force_ask'
+  );
+  assert.equal(
+    handleHookEvent(JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'rm ~/.config/antigravity-kit/local.env.json' } } }), false).decision,
+    'force_ask'
+  );
+  assert.equal(
+    handleHookEvent(JSON.stringify({ toolCall: { name: 'read_file', args: { Path: '/repo/.env.local' } } }), false).decision,
+    'deny'
+  );
+  assert.equal(
+    handleHookEvent(JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'cat .env.production' } } }), false).decision,
+    'deny'
+  );
 
   // Fail-closed on invalid JSON and argsParseError
   assert.equal(handleHookEvent('{broken', false).decision, 'deny');
