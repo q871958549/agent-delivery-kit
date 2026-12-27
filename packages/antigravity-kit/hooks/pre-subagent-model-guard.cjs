@@ -13,7 +13,12 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
-const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
+const {
+  extractToolCall,
+  isHookDisabled,
+  loadKitConfig,
+  parseEventStdin,
+} = require('./lib/config-loader.cjs');
 
 const READONLY_OR_LIGHT_TYPES = new Set([
   'research',
@@ -32,10 +37,13 @@ function appendGuardTelemetry(evt, telemetryFile) {
     if (fs.existsSync(telemetryFile)) {
       const st = fs.statSync(telemetryFile);
       if (st.size > 1048576) {
-        const raw = fs.readFileSync(telemetryFile, 'utf8');
-        const half = raw.slice(Math.floor(raw.length / 2));
-        const nl = half.indexOf('\n');
-        fs.writeFileSync(telemetryFile, nl >= 0 ? half.slice(nl + 1) : half, 'utf8');
+        const rawBuf = fs.readFileSync(telemetryFile);
+        const start = Math.floor(rawBuf.length / 2);
+        const nlIdx = rawBuf.indexOf(0x0a, start);
+        const sliced = nlIdx >= 0 ? rawBuf.subarray(nlIdx + 1) : rawBuf.subarray(start);
+        const tmp = `${telemetryFile}.tmp.${process.pid}.${Date.now()}`;
+        fs.writeFileSync(tmp, sliced);
+        fs.renameSync(tmp, telemetryFile);
       }
     }
     fs.appendFileSync(telemetryFile, `${JSON.stringify({ tsUtc: new Date().toISOString(), ...evt })}\n`, 'utf8');
@@ -56,17 +64,23 @@ function isReadOnlyOrLightType(typeName) {
   return READONLY_OR_LIGHT_TYPES.has(typeName) || /-(reviewer|checker)$/i.test(typeName);
 }
 
+function hasControlTag(prompt, tagName) {
+  const stripped = String(prompt || '').replace(/```[\s\S]*?```/g, '');
+  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\r?\\n)[ \\t]*\\[${escaped}\\](?:[ \\t]+|\\r?\\n|$)`, 'i');
+  return re.test(stripped);
+}
+
 function evaluateSubagentModelGuard(event, options = {}) {
   try {
     if (!event || typeof event !== 'object') return { decision: 'allow' };
-    const tc = event.toolCall && typeof event.toolCall === 'object' ? event.toolCall : null;
-    const name = String((tc && tc.name) || event.tool_name || event.toolName || '').trim();
-    if (name !== 'invoke_subagent') {
+    const tc = extractToolCall(event);
+    if (!tc || tc.name !== 'invoke_subagent') {
       return { decision: 'allow' };
     }
 
-    const args = (tc && tc.args) || event.tool_input || event.toolInput || {};
-    if (!args || typeof args !== 'object') {
+    const args = tc.args;
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
       return { decision: 'allow' };
     }
 
@@ -77,8 +91,8 @@ function evaluateSubagentModelGuard(event, options = {}) {
     const rawModel = args.Model !== undefined ? args.Model : args.model;
     const model = stripOuterQuotes(rawModel).toLowerCase();
     const prompt = String(args.Prompt || args.prompt || '');
-    const allowProOverride = /\[allow-pro\]/i.test(prompt);
-    const allowInheritOverride = /\[allow-inherit\]/i.test(prompt) || allowProOverride;
+    const allowProOverride = hasControlTag(prompt, 'allow-pro');
+    const allowInheritOverride = hasControlTag(prompt, 'allow-inherit') || allowProOverride;
 
     const telemetryFile = Object.prototype.hasOwnProperty.call(options, 'telemetryFile')
       ? options.telemetryFile
@@ -159,7 +173,7 @@ if (require.main === module) {
   let out = { decision: 'allow' };
   try {
     const raw = fs.readFileSync(0, 'utf8');
-    const event = JSON.parse(raw || '{}');
+    const event = parseEventStdin(raw);
     out = evaluateSubagentModelGuard(event);
   } catch {
     out = { decision: 'allow' };

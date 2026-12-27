@@ -244,6 +244,18 @@ if [ "$CONFIG_ONLY" != "1" ]; then
       done
     fi
   done
+  if [ -d "${KIT_ROOT}/skills" ]; then
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      rel="${f#"${KIT_ROOT}/skills/"}"
+      base="$(basename "$f")"
+      case "$base" in
+        *.test.js|*.test.mjs|*.test.cjs|*.test.ts|*.spec.js|*.spec.mjs|*.spec.cjs|*.spec.ts) continue ;;
+      esac
+      sync_file "plugins/antigravity-kit/skills/${rel}" "$f" "${PLUGIN_DST}/skills/${rel}"
+      track_pair "plugins/antigravity-kit/skills/${rel}" "$f" "${PLUGIN_DST}/skills/${rel}"
+    done < <(find "${KIT_ROOT}/skills" -type f ! -name '.*' | LC_ALL=C sort)
+  fi
   if [ "$INCLUDE_WORKFLOWS" = "1" ] && [ -d "${KIT_ROOT}/workflows" ]; then
     for f in "${KIT_ROOT}/workflows"/*; do
       [ -f "$f" ] || continue

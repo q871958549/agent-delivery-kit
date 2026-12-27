@@ -6,19 +6,36 @@
  *   A. 压缩后原位续接锚点：检测到新 CHECKPOINT step 时注入 1 次实时 git 工作区锚点（可选附加外部认领/PR 锚点）；
  *   B. 长会话静音防膨胀与步深自控：高水位或长步深仅向模型注入内部卸载守卫，上下文压缩交由平台自动完成，
  *      严禁向用户输出 /compact 提醒或劝说新开会话；
- *   C. 首轮现代路由微教练：invocationNum === 1 时命中高阶场景给 0 Token 提示（默认关闭 user_markdown，仅在
- *      AGY_HOOK_ENABLE_USER_MARKDOWN=1 时启用）。
+ *   C. 首轮现代路由微教练：invocationNum === 0/1 时命中高阶场景注入简洁提示（默认关闭；AGY_HOOK_ENABLE_USER_MARKDOWN=1
+ *      时为规避宿主 protobuf scrubber 对 systemMessage.metadata 的 panic，会并入 systemMessage.systemMessage，消耗少量 System Token）。
  */
 const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
-const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
+const {
+  isHookDisabled,
+  isPlainObject,
+  isSafeStateKey,
+  loadKitConfig,
+  parseEventStdin,
+  parseJsonObjectString,
+  parsePositiveThreshold,
+} = require('./lib/config-loader.cjs');
 
 const COOLDOWN_MS = 90 * 60 * 1000;
 const CONTEXT_OFFLOAD_TOKENS_DEFAULT = 220000;
 const STEP_DEPTH_BRAKE_INTERVAL_DEFAULT = 400;
 const MAX_TRACKED_CONVS = 60;
 const TAIL_READ_BYTES = 65536;
+const MAX_TAIL_READ_BYTES = 1024 * 1024;
+
+function sanitizeAnchorText(value, maxLen = 120) {
+  return String(value || '')
+    .replace(/[\r\n\t\x00-\x1f\x7f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLen);
+}
 
 const BUCKETS = [
   {
@@ -56,8 +73,7 @@ function readJsonSafe(filePath) {
   if (!filePath) return null;
   try {
     if (!fs.existsSync(filePath)) return null;
-    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
-    return JSON.parse(raw);
+    return parseJsonObjectString(fs.readFileSync(filePath, 'utf8'));
   } catch {
     return null;
   }
@@ -134,15 +150,15 @@ function readActiveClaimAndPrAnchor({
 
   const parts = [];
   if (matchedClaim) {
-    const taskLabel = String(matchedClaim.taskId || 'active').trim();
+    const taskLabel = sanitizeAnchorText(matchedClaim.taskId || 'active', 48) || 'active';
     parts.push(`认领=${taskLabel}`);
     if (!normBranch && matchedClaim.branch) {
-      parts.push(`分支=${String(matchedClaim.branch).trim()}`);
+      parts.push(`分支=${sanitizeAnchorText(matchedClaim.branch, 48)}`);
     }
   }
   if (matchedPr) {
     const prNum = Number(matchedPr.Pr || matchedPr.pr || 0);
-    const dec = String(matchedPr.Decision || matchedPr.decision || '').trim();
+    const dec = sanitizeAnchorText(matchedPr.Decision || matchedPr.decision || '', 32);
     parts.push(`PR#${prNum}${dec ? `(${dec})` : ''}`);
   } else if (targetPrNum) {
     parts.push(`PR#${targetPrNum}`);
@@ -189,50 +205,71 @@ function inspectTranscriptTail(transcriptPath, fallbackSteps = 0, tailBytes = TA
     const stat = fs.statSync(transcriptPath);
     if (!stat.isFile() || stat.size <= 0) return result;
 
-    const readLen = Math.min(stat.size, tailBytes);
-    const offset = Math.max(0, stat.size - readLen);
-    const buf = Buffer.allocUnsafe(readLen);
     fd = fs.openSync(transcriptPath, 'r');
-    const bytesRead = fs.readSync(fd, buf, 0, readLen, offset);
-    let text = buf.toString('utf8', 0, bytesRead);
-    if (offset > 0) {
-      const nl = text.indexOf('\n');
-      text = nl >= 0 ? text.slice(nl + 1) : '';
-    }
-    if (!text) return result;
+    const maxWindow = Math.min(stat.size, Math.max(tailBytes, MAX_TAIL_READ_BYTES));
+    let windowSize = Math.min(stat.size, Math.max(1024, tailBytes));
 
-    const lines = text.split(/\r?\n/);
-    let foundCheckpoint = false;
-    let foundTokens = false;
-
-    for (let i = lines.length - 1; i >= 0; i--) {
-      const rawLine = lines[i].trim();
-      if (!rawLine || rawLine[0] !== '{') continue;
-      let obj;
-      try {
-        obj = JSON.parse(rawLine);
-      } catch {
-        continue;
-      }
-      if (!obj || typeof obj !== 'object') continue;
-
-      const sIdx = Number(obj.step_index);
-      if (Number.isFinite(sIdx) && sIdx > result.latestStepIdx) {
-        result.latestStepIdx = sIdx;
-      }
-      if (!foundCheckpoint && obj.type === 'CHECKPOINT' && Number.isFinite(sIdx)) {
-        result.latestCheckpointStep = sIdx;
-        foundCheckpoint = true;
-      }
-      if (!foundTokens && obj.type === 'PLANNER_RESPONSE') {
-        const inTok = Number(obj.input_tokens);
-        const cacheTok = Number(obj.cache_read_tokens);
-        const sum = (Number.isFinite(inTok) ? inTok : 0) + (Number.isFinite(cacheTok) ? cacheTok : 0);
-        if (sum > 0) {
-          result.activeTokens = sum;
-          foundTokens = true;
+    while (windowSize > 0) {
+      const readLen = Math.min(stat.size, windowSize);
+      const offset = Math.max(0, stat.size - readLen);
+      const buf = Buffer.allocUnsafe(readLen);
+      const bytesRead = fs.readSync(fd, buf, 0, readLen, offset);
+      if (bytesRead <= 0) break;
+      let text = buf.toString('utf8', 0, bytesRead);
+      let truncatedFirstLine = false;
+      if (offset > 0) {
+        const nl = text.indexOf('\n');
+        if (nl >= 0) {
+          text = text.slice(nl + 1);
+        } else {
+          truncatedFirstLine = true;
+          text = '';
         }
       }
+
+      let foundCheckpoint = false;
+      let foundTokens = false;
+      if (text) {
+        const lines = text.split(/\r?\n/);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          const rawLine = lines[i].trim();
+          if (!rawLine || rawLine[0] !== '{') continue;
+          let obj;
+          try {
+            obj = JSON.parse(rawLine);
+          } catch {
+            continue;
+          }
+          if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
+
+          const hasStepIdx = typeof obj.step_index === 'number' && Number.isFinite(obj.step_index);
+          const sIdx = hasStepIdx ? obj.step_index : NaN;
+          if (hasStepIdx && sIdx > result.latestStepIdx) {
+            result.latestStepIdx = sIdx;
+          }
+          if (!foundCheckpoint && obj.type === 'CHECKPOINT' && hasStepIdx) {
+            result.latestCheckpointStep = Math.max(result.latestCheckpointStep, sIdx);
+            foundCheckpoint = true;
+          }
+          if (!foundTokens && obj.type === 'PLANNER_RESPONSE') {
+            const inTok = typeof obj.input_tokens === 'number' && Number.isFinite(obj.input_tokens) ? obj.input_tokens : 0;
+            const cacheTok =
+              typeof obj.cache_read_tokens === 'number' && Number.isFinite(obj.cache_read_tokens)
+                ? obj.cache_read_tokens
+                : 0;
+            const sum = inTok + cacheTok;
+            if (sum > 0) {
+              result.activeTokens = sum;
+              foundTokens = true;
+            }
+          }
+        }
+      }
+
+      if ((foundTokens && !truncatedFirstLine) || offset === 0 || readLen >= maxWindow) {
+        break;
+      }
+      windowSize = Math.min(maxWindow, windowSize * 4);
     }
   } catch {
     // 100% fail-open
@@ -249,16 +286,21 @@ function inspectTranscriptTail(transcriptPath, fallbackSteps = 0, tailBytes = TA
 function defaultGitInfoRunner(targetDir) {
   if (!targetDir) return null;
   try {
+    if (!fs.statSync(targetDir).isDirectory()) return null;
     const run = (gitArgs) =>
-      execFileSync('git', ['-C', targetDir, ...gitArgs], {
-        encoding: 'utf8',
-        timeout: 1200,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      }).trim();
-    const toplevel = run(['rev-parse', '--show-toplevel']).replace(/\\/g, '/');
+      execFileSync(
+        'git',
+        ['-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', '-C', targetDir, ...gitArgs],
+        {
+          encoding: 'utf8',
+          timeout: 1200,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        }
+      ).trim();
+    const toplevel = sanitizeAnchorText(run(['rev-parse', '--show-toplevel']).replace(/\\/g, '/'), 160);
     if (!toplevel) return null;
-    const branch = run(['rev-parse', '--abbrev-ref', 'HEAD']) || 'HEAD';
-    const shortSha = run(['rev-parse', '--short', 'HEAD']) || '';
+    const branch = sanitizeAnchorText(run(['rev-parse', '--abbrev-ref', 'HEAD']) || 'HEAD', 80) || 'HEAD';
+    const shortSha = sanitizeAnchorText(run(['rev-parse', '--short', 'HEAD']) || '', 20);
     const porcelain = run(['status', '--porcelain']);
     const dirtyCount = porcelain ? porcelain.split(/\r?\n/).filter(Boolean).length : 0;
     return { toplevel, branch, shortSha, dirtyCount };
@@ -269,10 +311,9 @@ function defaultGitInfoRunner(targetDir) {
 
 function readState(statePath) {
   try {
-    const parsed = JSON.parse(fs.readFileSync(statePath, 'utf8'));
-    if (parsed && typeof parsed === 'object') return parsed;
+    return parseJsonObjectString(fs.readFileSync(statePath, 'utf8')) || Object.create(null);
   } catch {}
-  return {};
+  return Object.create(null);
 }
 
 function pruneConversations(convs) {
@@ -297,6 +338,62 @@ function writeState(statePath, state) {
   }
 }
 
+function hasEnabledContextGuard(hooksCfg) {
+  if (!hooksCfg || typeof hooksCfg !== 'object') {
+    return false;
+  }
+  for (const [hookName, guard] of Object.entries(hooksCfg)) {
+    if (!/context[-_](?:bloat[-_])?guard/i.test(hookName)) {
+      continue;
+    }
+    if (!guard || typeof guard !== 'object') {
+      continue;
+    }
+    if (guard.enabled === false) {
+      continue;
+    }
+    if (Array.isArray(guard.PreInvocation) && guard.PreInvocation.length > 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isSiblingContextGuardActive(options = {}) {
+  if (options && typeof options.siblingContextGuardActive === 'boolean') {
+    return options.siblingContextGuardActive;
+  }
+  if (process.env.AGY_FORCE_HABIT_CONTEXT_GUARD === '1' || (options && options.statePath)) {
+    return false;
+  }
+  if (options && options.siblingHooksPath) {
+    return hasEnabledContextGuard(readJsonSafe(options.siblingHooksPath));
+  }
+  try {
+    const selfPluginDir = path.resolve(__dirname, '..');
+    const selfPluginName = path.basename(selfPluginDir);
+    const pluginsRoot = (options && options.pluginsRoot) || path.resolve(selfPluginDir, '..');
+    if (!fs.existsSync(pluginsRoot)) {
+      return false;
+    }
+    for (const entry of fs.readdirSync(pluginsRoot, { withFileTypes: true })) {
+      if (entry.name === selfPluginName) {
+        continue;
+      }
+      if (!entry.isDirectory() && !entry.isSymbolicLink()) {
+        continue;
+      }
+      const candidateHooks = path.join(pluginsRoot, entry.name, 'hooks.json');
+      if (hasEnabledContextGuard(readJsonSafe(candidateHooks))) {
+        return true;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return false;
+}
+
 function evaluateHabitCoach(event, options = {}) {
   try {
     if (!event || typeof event !== 'object') return {};
@@ -304,8 +401,8 @@ function evaluateHabitCoach(event, options = {}) {
 
     const cfg = loadKitConfig(options);
     if (isHookDisabled(cfg, 'habit-coach')) return {};
-    const offloadTokens = Number(cfg.contextThresholds.offloadTokens) || CONTEXT_OFFLOAD_TOKENS_DEFAULT;
-    const depthInterval = Number(cfg.contextThresholds.stepDepthInterval) || STEP_DEPTH_BRAKE_INTERVAL_DEFAULT;
+    const offloadTokens = parsePositiveThreshold(cfg.contextThresholds.offloadTokens, CONTEXT_OFFLOAD_TOKENS_DEFAULT);
+    const depthInterval = parsePositiveThreshold(cfg.contextThresholds.stepDepthInterval, STEP_DEPTH_BRAKE_INTERVAL_DEFAULT);
 
     const statePath = options.statePath || path.join(cfg.stateDir, 'habit-coach-state.json');
     const claimsPath = Object.prototype.hasOwnProperty.call(options, 'claimsPath')
@@ -321,26 +418,30 @@ function evaluateHabitCoach(event, options = {}) {
       options.enableUserMarkdown === true || process.env.AGY_HOOK_ENABLE_USER_MARKDOWN === '1';
 
     const state = readState(statePath);
-    if (!state.conversations || typeof state.conversations !== 'object') {
-      state.conversations = {};
+    if (!isPlainObject(state.conversations)) {
+      state.conversations = Object.create(null);
     }
 
-    const convKey = cid || '_default';
+    const rawConvKey = cid || '_default';
+    const convKey = isSafeStateKey(rawConvKey) ? rawConvKey : '_unsafe_cid';
     const prevConv =
-      state.conversations[convKey] && typeof state.conversations[convKey] === 'object'
+      Object.prototype.hasOwnProperty.call(state.conversations, convKey) && isPlainObject(state.conversations[convKey])
         ? state.conversations[convKey]
         : {};
     const convState = { ...prevConv };
     let stateDirty = false;
 
-    const tailInfo = inspectTranscriptTail(event.transcriptPath, event.initialNumSteps);
+    const siblingGuardActive = isSiblingContextGuardActive(options);
+    const tailInfo = siblingGuardActive
+      ? { latestCheckpointStep: -1, latestStepIdx: Number(event.initialNumSteps) || 0, activeTokens: 0 }
+      : inspectTranscriptTail(event.transcriptPath, event.initialNumSteps);
     const sysParts = [];
     const userParts = [];
 
     // A. 压缩后原位续接锚点
     const prevCp = Number.isFinite(Number(convState.lastCheckpointStep)) ? Number(convState.lastCheckpointStep) : -1;
     let triggeredCompactAnchor = false;
-    if (tailInfo.latestCheckpointStep >= 0 && tailInfo.latestCheckpointStep > prevCp) {
+    if (!siblingGuardActive && tailInfo.latestCheckpointStep >= 0 && tailInfo.latestCheckpointStep > prevCp) {
       const targetDir = String(
         event.cwd || (Array.isArray(event.workspacePaths) ? event.workspacePaths[0] : '') || ''
       ).trim();
@@ -349,7 +450,7 @@ function evaluateHabitCoach(event, options = {}) {
         : defaultGitInfoRunner;
       const gitInfo = typeof gitRunner === 'function' ? gitRunner(targetDir) : null;
       const gitSeg = gitInfo
-        ? `当前工作区实况：${gitInfo.toplevel} | 分支=${gitInfo.branch} | HEAD=${gitInfo.shortSha} | 脏文件=${gitInfo.dirtyCount}；`
+        ? `当前工作区实况：${sanitizeAnchorText(gitInfo.toplevel, 160)} | 分支=${sanitizeAnchorText(gitInfo.branch, 80)} | HEAD=${sanitizeAnchorText(gitInfo.shortSha, 20)} | 脏文件=${Number(gitInfo.dirtyCount) || 0}；`
         : '';
       const claimAnchorSeg = readActiveClaimAndPrAnchor({
         cid: String(event.conversationId || event.conversation_id || event.sessionId || '').trim(),
@@ -377,7 +478,7 @@ function evaluateHabitCoach(event, options = {}) {
     const stepsSinceCp = Math.max(0, tailInfo.latestStepIdx - effectiveCheckpointStep);
     const offloadAdvice = formatOffloadRecommendation(cfg);
 
-    if (!isHookDisabled(cfg, 'habit-coach:context-guard')) {
+    if (!siblingGuardActive && !isHookDisabled(cfg, 'habit-coach:context-guard')) {
       if (
         tailInfo.activeTokens >= offloadTokens &&
         stepsSinceCp > 20 &&
@@ -409,11 +510,21 @@ function evaluateHabitCoach(event, options = {}) {
     }
 
     // C. 首轮现代路由微教练（可选开启）
-    const invNum = Number(event.invocationNum);
+    const rawInv = event.invocationNum;
+    const hasInvNum = rawInv !== undefined && rawInv !== null && rawInv !== '' && typeof rawInv !== 'boolean';
+    const invNum = hasInvNum ? Number(rawInv) : NaN;
+    const isZeroInv = Number.isFinite(invNum) && invNum === 0;
+    const shouldCoachFirstTurn =
+      Number.isFinite(invNum) && (invNum === 0 || (invNum === 1 && !convState.sawZeroInv));
+    if (isZeroInv && !convState.sawZeroInv) {
+      convState.sawZeroInv = true;
+      convState.updatedMs = nowMs;
+      stateDirty = true;
+    }
     const input = String(event.lastUserInput || '').trim();
     if (
       enableUserMarkdown &&
-      invNum === 1 &&
+      shouldCoachFirstTurn &&
       !triggeredCompactAnchor &&
       input.length >= 8 &&
       !/\/(?:plan|grill-me|swarm|goal|learn|automation|boost|compact|btw|teamwork)\b/i.test(input)
@@ -467,7 +578,7 @@ if (require.main === module) {
   let out = {};
   try {
     const raw = fs.readFileSync(0, 'utf8');
-    const event = JSON.parse(raw || '{}');
+    const event = parseEventStdin(raw);
     out = evaluateHabitCoach(event);
   } catch {
     out = {};
@@ -479,6 +590,7 @@ module.exports = {
   evaluateHabitCoach,
   inspectTranscriptTail,
   isAutomatedSession,
+  isSiblingContextGuardActive,
   readActiveClaimAndPrAnchor,
   BUCKETS,
   COOLDOWN_MS,

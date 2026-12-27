@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { createHash } from 'node:crypto'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -35,12 +35,54 @@ export function sha256Lf(text) {
   return createHash('sha256').update(normalizeLf(text), 'utf8').digest('hex')
 }
 
+const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true })
+
+function sha256File(filePath) {
+  const buf = readFileSync(filePath)
+  if (!buf.includes(0)) {
+    try {
+      const decoded = UTF8_DECODER.decode(buf)
+      return sha256Lf(decoded)
+    } catch {
+      // Binary or non-UTF-8 content: hash raw bytes directly.
+    }
+  }
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+function inspectPath(targetPath) {
+  let lst
+  try {
+    lst = lstatSync(targetPath)
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return { kind: 'missing' }
+    if (err && err.code === 'ELOOP') return { kind: 'eloop' }
+    return { kind: 'error', error: err?.message || String(err) }
+  }
+  if (lst.isSymbolicLink()) {
+    try {
+      const st = statSync(targetPath)
+      const realPath = realpathSync(targetPath)
+      if (st.isFile()) return { kind: 'file', isSymlink: true, realPath }
+      if (st.isDirectory()) return { kind: 'dir', isSymlink: true, realPath }
+      return { kind: 'other', isSymlink: true, realPath }
+    } catch (err) {
+      if (err && err.code === 'ENOENT') return { kind: 'dangling_symlink', isSymlink: true }
+      if (err && err.code === 'ELOOP') return { kind: 'eloop', isSymlink: true }
+      return { kind: 'error', isSymlink: true, error: err?.message || String(err) }
+    }
+  }
+  if (lst.isFile()) return { kind: 'file', isSymlink: false }
+  if (lst.isDirectory()) return { kind: 'dir', isSymlink: false }
+  return { kind: 'other', isSymlink: false }
+}
+
 export function expandHome(inputPath, homeDir = os.homedir()) {
   const raw = String(inputPath || '').trim()
   if (!raw) return ''
   if (raw === '~') return homeDir
   if (raw.startsWith('~/') || raw.startsWith('~\\')) {
-    return path.join(homeDir, raw.slice(2))
+    return path.join(homeDir, raw.slice(2).replace(/\\/g, '/'))
   }
   return raw
 }
@@ -51,7 +93,8 @@ function readTextLf(filePath) {
 
 function readJsonSafe(filePath) {
   try {
-    return { ok: true, data: JSON.parse(readFileSync(filePath, 'utf8')) }
+    const raw = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')
+    return { ok: true, data: JSON.parse(raw) }
   } catch (err) {
     return { ok: false, error: err && err.message ? err.message : 'invalid_json' }
   }
@@ -59,56 +102,131 @@ function readJsonSafe(filePath) {
 
 function collectPersonalInstallPlan(kitRoot, targetRoot) {
   const plan = []
+  const invalidSources = []
   const pluginDst = path.join(targetRoot, 'plugins', 'antigravity-kit')
+
+  const recordSourceIssue = (rel, src, info) => {
+    invalidSources.push({ rel, src, reason: info.kind })
+  }
 
   for (const rel of ['plugin.json', 'hooks.json', 'hooks/lib/config-loader.cjs']) {
     const src = path.join(kitRoot, rel)
-    if (existsSync(src)) {
+    const info = inspectPath(src)
+    if (info.kind === 'file') {
       plan.push({
         rel: `plugins/antigravity-kit/${rel}`,
         src,
         dst: path.join(pluginDst, rel),
       })
+    } else if (info.kind !== 'missing') {
+      recordSourceIssue(`plugins/antigravity-kit/${rel}`, src, info)
     }
   }
 
   const rulesDir = path.join(kitRoot, 'rules')
-  if (existsSync(rulesDir)) {
+  const rulesDirInfo = inspectPath(rulesDir)
+  if (rulesDirInfo.kind === 'dir') {
     for (const entry of readdirSync(rulesDir, { withFileTypes: true })) {
-      if (!entry.isFile()) continue
-      plan.push({
-        rel: `plugins/antigravity-kit/rules/${entry.name}`,
-        src: path.join(rulesDir, entry.name),
-        dst: path.join(pluginDst, 'rules', entry.name),
-      })
+      const src = path.join(rulesDir, entry.name)
+      const info = inspectPath(src)
+      if (info.kind === 'file') {
+        plan.push({
+          rel: `plugins/antigravity-kit/rules/${entry.name}`,
+          src,
+          dst: path.join(pluginDst, 'rules', entry.name),
+        })
+      } else if (info.kind !== 'dir' && info.kind !== 'missing') {
+        recordSourceIssue(`plugins/antigravity-kit/rules/${entry.name}`, src, info)
+      }
     }
+  } else if (rulesDirInfo.kind !== 'missing') {
+    recordSourceIssue('plugins/antigravity-kit/rules', rulesDir, rulesDirInfo)
   }
 
   const hooksDir = path.join(kitRoot, 'hooks')
-  if (existsSync(hooksDir)) {
+  const hooksDirInfo = inspectPath(hooksDir)
+  if (hooksDirInfo.kind === 'dir') {
     for (const entry of readdirSync(hooksDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.cjs')) continue
-      plan.push({
-        rel: `plugins/antigravity-kit/hooks/${entry.name}`,
-        src: path.join(hooksDir, entry.name),
-        dst: path.join(pluginDst, 'hooks', entry.name),
-      })
+      if (!entry.name.endsWith('.cjs')) continue
+      const src = path.join(hooksDir, entry.name)
+      const info = inspectPath(src)
+      if (info.kind === 'file') {
+        plan.push({
+          rel: `plugins/antigravity-kit/hooks/${entry.name}`,
+          src,
+          dst: path.join(pluginDst, 'hooks', entry.name),
+        })
+      } else if (info.kind !== 'dir' && info.kind !== 'missing') {
+        recordSourceIssue(`plugins/antigravity-kit/hooks/${entry.name}`, src, info)
+      }
     }
+  } else if (hooksDirInfo.kind !== 'missing') {
+    recordSourceIssue('plugins/antigravity-kit/hooks', hooksDir, hooksDirInfo)
+  }
+
+  const skillsDir = path.join(kitRoot, 'skills')
+  const skillsDirInfo = inspectPath(skillsDir)
+  if (skillsDirInfo.kind === 'dir') {
+    const visitedDirs = new Set()
+    const walkSkills = (absDir, relPrefix) => {
+      let realDir
+      try {
+        realDir = realpathSync(absDir)
+      } catch (err) {
+        recordSourceIssue(`plugins/antigravity-kit/skills/${relPrefix}`, absDir, {
+          kind: err?.code === 'ELOOP' ? 'eloop' : 'error',
+        })
+        return
+      }
+      if (visitedDirs.has(realDir)) return
+      visitedDirs.add(realDir)
+      for (const entry of readdirSync(absDir, { withFileTypes: true })) {
+        if (entry.name.startsWith('.')) continue
+        const absPath = path.join(absDir, entry.name)
+        const relPath = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
+        const info = inspectPath(absPath)
+        if (info.kind === 'dir') {
+          walkSkills(absPath, relPath)
+        } else if (info.kind === 'file') {
+          if (/\.(test|spec)\.[cm]?[jt]s$/i.test(entry.name)) continue
+          plan.push({
+            rel: `plugins/antigravity-kit/skills/${relPath}`,
+            src: absPath,
+            dst: path.join(pluginDst, 'skills', relPath),
+          })
+        } else if (info.kind !== 'missing') {
+          recordSourceIssue(`plugins/antigravity-kit/skills/${relPath}`, absPath, info)
+        }
+      }
+    }
+    walkSkills(skillsDir, '')
+  } else if (skillsDirInfo.kind !== 'missing') {
+    recordSourceIssue('plugins/antigravity-kit/skills', skillsDir, skillsDirInfo)
   }
 
   const wfDir = path.join(kitRoot, 'workflows')
-  if (existsSync(wfDir)) {
+  const wfDirInfo = inspectPath(wfDir)
+  if (wfDirInfo.kind === 'dir') {
     for (const entry of readdirSync(wfDir, { withFileTypes: true })) {
-      if (!entry.isFile() || !entry.name.endsWith('.py')) continue
-      plan.push({
-        rel: `workflows/${entry.name}`,
-        src: path.join(wfDir, entry.name),
-        dst: path.join(targetRoot, 'workflows', entry.name),
-      })
+      if (!entry.name.endsWith('.py')) continue
+      const src = path.join(wfDir, entry.name)
+      const info = inspectPath(src)
+      if (info.kind === 'file') {
+        plan.push({
+          rel: `workflows/${entry.name}`,
+          src,
+          dst: path.join(targetRoot, 'workflows', entry.name),
+        })
+      } else if (info.kind !== 'dir' && info.kind !== 'missing') {
+        recordSourceIssue(`workflows/${entry.name}`, src, info)
+      }
     }
+  } else if (wfDirInfo.kind !== 'missing') {
+    recordSourceIssue('workflows', wfDir, wfDirInfo)
   }
 
-  return plan.sort((a, b) => a.rel.localeCompare(b.rel))
+  plan.sort((a, b) => a.rel.localeCompare(b.rel))
+  return { plan, invalidSources }
 }
 
 function checkKitSelf(repoRoot, kitRoot) {
@@ -119,29 +237,36 @@ function checkKitSelf(repoRoot, kitRoot) {
   const kitPkgPath = path.join(kitRoot, 'package.json')
   const cliEntryPath = path.join(repoRoot, 'bin', 'agent-delivery.mjs')
 
-  if (existsSync(rootPkgPath)) {
+  const rootPkgInfo = inspectPath(rootPkgPath)
+  if (rootPkgInfo.kind === 'file') {
     const parsed = readJsonSafe(rootPkgPath)
     if (!parsed.ok) {
       issues.push({ code: 'invalid_root_package_json', detail: parsed.error })
     } else {
       versions.rootPackage = String(parsed.data?.version || '')
     }
-  } else {
+  } else if (rootPkgInfo.kind === 'missing') {
     issues.push({ code: 'missing_root_package_json', path: rootPkgPath })
+  } else {
+    issues.push({ code: 'invalid_root_package_path', path: rootPkgPath, reason: rootPkgInfo.kind })
   }
 
-  if (existsSync(kitPkgPath)) {
+  const kitPkgInfo = inspectPath(kitPkgPath)
+  if (kitPkgInfo.kind === 'file') {
     const parsed = readJsonSafe(kitPkgPath)
     if (!parsed.ok) {
       issues.push({ code: 'invalid_kit_package_json', detail: parsed.error })
     } else {
       versions.kitPackage = String(parsed.data?.version || '')
     }
-  } else {
+  } else if (kitPkgInfo.kind === 'missing') {
     issues.push({ code: 'missing_kit_package_json', path: kitPkgPath })
+  } else {
+    issues.push({ code: 'invalid_kit_package_path', path: kitPkgPath, reason: kitPkgInfo.kind })
   }
 
-  if (existsSync(cliEntryPath)) {
+  const cliEntryInfo = inspectPath(cliEntryPath)
+  if (cliEntryInfo.kind === 'file') {
     const cliText = readTextLf(cliEntryPath)
     const match = cliText.match(/export\s+const\s+CLI_VERSION\s*=\s*['"]([^'"]+)['"]/)
     if (!match) {
@@ -149,8 +274,10 @@ function checkKitSelf(repoRoot, kitRoot) {
     } else {
       versions.cliEntry = match[1]
     }
-  } else {
+  } else if (cliEntryInfo.kind === 'missing') {
     issues.push({ code: 'missing_cli_entry', path: cliEntryPath })
+  } else {
+    issues.push({ code: 'invalid_cli_entry_path', path: cliEntryPath, reason: cliEntryInfo.kind })
   }
 
   const versionValues = Object.values(versions).filter(Boolean)
@@ -168,8 +295,13 @@ function checkKitSelf(repoRoot, kitRoot) {
 
   for (const spec of REQUIRED_KIT_INVARIANTS) {
     const abs = path.join(kitRoot, spec.rel)
-    if (!existsSync(abs)) {
+    const info = inspectPath(abs)
+    if (info.kind === 'missing') {
       issues.push({ code: 'missing_kit_asset', rel: spec.rel })
+      continue
+    }
+    if (info.kind !== 'file') {
+      issues.push({ code: 'invalid_kit_asset', rel: spec.rel, reason: info.kind })
       continue
     }
     const text = readTextLf(abs)
@@ -194,18 +326,27 @@ function checkKitSelf(repoRoot, kitRoot) {
 }
 
 function checkPersonalInstall(kitRoot, targetRoot) {
-  const plan = collectPersonalInstallPlan(kitRoot, targetRoot)
+  const { plan, invalidSources } = collectPersonalInstallPlan(kitRoot, targetRoot)
   const missing = []
   const drifted = []
   let alignedCount = 0
 
+  for (const bad of invalidSources) {
+    drifted.push(`${bad.rel} (${bad.reason})`)
+  }
+
   for (const item of plan) {
-    if (!existsSync(item.dst)) {
+    const dstInfo = inspectPath(item.dst)
+    if (dstInfo.kind === 'missing') {
       missing.push(item.rel)
       continue
     }
-    const srcHash = sha256Lf(readFileSync(item.src, 'utf8'))
-    const dstHash = sha256Lf(readFileSync(item.dst, 'utf8'))
+    if (dstInfo.kind !== 'file') {
+      drifted.push(item.rel)
+      continue
+    }
+    const srcHash = sha256File(item.src)
+    const dstHash = sha256File(item.dst)
     if (srcHash !== dstHash) {
       drifted.push(item.rel)
     } else {
@@ -221,17 +362,46 @@ function checkPersonalInstall(kitRoot, targetRoot) {
     aligned: alignedCount,
     missing,
     drifted,
+    ...(invalidSources.length > 0 ? { invalidSources } : {}),
   }
 }
 
+function isContainedRelative(rootDir, targetPath) {
+  const rel = path.relative(rootDir, targetPath)
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
 function resolveInsideRoot(rootDir, relPath) {
-  const absRoot = path.resolve(rootDir)
-  const absTarget = path.resolve(absRoot, String(relPath || ''))
-  const rel = path.relative(absRoot, absTarget)
-  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
-    return null
+  const normalizedRel = String(relPath || '').replace(/\\/g, '/')
+  if (!normalizedRel || path.isAbsolute(normalizedRel) || /^[A-Za-z]:/.test(normalizedRel) || normalizedRel.startsWith('//')) {
+    return { ok: false, reason: 'invalid_kit_source_path' }
   }
-  return absTarget
+  const absRoot = path.resolve(rootDir)
+  const absTarget = path.resolve(absRoot, normalizedRel)
+  if (!isContainedRelative(absRoot, absTarget)) {
+    return { ok: false, reason: 'kit_source_out_of_root' }
+  }
+  let realRoot
+  try {
+    realRoot = realpathSync(absRoot)
+  } catch (err) {
+    return { ok: false, reason: err?.code === 'ELOOP' ? 'kit_root_symlink_cycle' : 'missing_kit_root' }
+  }
+  const info = inspectPath(absTarget)
+  if (info.kind === 'eloop') return { ok: false, reason: 'kit_source_symlink_cycle' }
+  if (info.kind === 'dangling_symlink') return { ok: false, reason: 'kit_source_dangling_symlink' }
+  if (info.kind === 'missing') return { ok: false, reason: 'missing_kit_source' }
+  if (info.kind !== 'file') return { ok: false, reason: 'kit_source_not_file' }
+  let realTarget
+  try {
+    realTarget = realpathSync(absTarget)
+  } catch (err) {
+    return { ok: false, reason: err?.code === 'ELOOP' ? 'kit_source_symlink_cycle' : 'missing_kit_source' }
+  }
+  if (!isContainedRelative(realRoot, realTarget)) {
+    return { ok: false, reason: 'kit_source_out_of_root' }
+  }
+  return { ok: true, path: realTarget }
 }
 
 function checkEnterpriseMirrors(kitRoot, driftSyncCfg, homeDir) {
@@ -252,22 +422,32 @@ function checkEnterpriseMirrors(kitRoot, driftSyncCfg, homeDir) {
       continue
     }
 
-    const srcAbs = resolveInsideRoot(kitRoot, kitRel)
-    if (!srcAbs || !existsSync(srcAbs)) {
+    const srcResolved = resolveInsideRoot(kitRoot, kitRel)
+    if (!srcResolved.ok) {
       driftedCount += 1
-      results.push({ id, mode, kitRel, localPath, status: 'drifted', reason: 'missing_kit_source' })
+      results.push({ id, mode, kitRel, localPath, status: 'drifted', reason: srcResolved.reason })
       continue
     }
+    const srcAbs = srcResolved.path
 
-    if (!existsSync(localPath)) {
+    const localInfo = inspectPath(localPath)
+    if (localInfo.kind !== 'file') {
       driftedCount += 1
-      results.push({ id, mode, kitRel, localPath, status: 'drifted', reason: 'missing_local_file' })
+      const reason =
+        localInfo.kind === 'missing'
+          ? 'missing_local_file'
+          : localInfo.kind === 'eloop'
+            ? 'local_symlink_cycle'
+            : localInfo.kind === 'dangling_symlink'
+              ? 'local_dangling_symlink'
+              : 'local_path_not_file'
+      results.push({ id, mode, kitRel, localPath, status: 'drifted', reason })
       continue
     }
 
     if (mode === 'exact') {
-      const srcHash = sha256Lf(readFileSync(srcAbs, 'utf8'))
-      const dstHash = sha256Lf(readFileSync(localPath, 'utf8'))
+      const srcHash = sha256File(srcAbs)
+      const dstHash = sha256File(localPath)
       if (srcHash !== dstHash) {
         driftedCount += 1
         results.push({ id, mode, kitRel, localPath, status: 'drifted', reason: 'sha256_mismatch' })
@@ -282,8 +462,8 @@ function checkEnterpriseMirrors(kitRoot, driftSyncCfg, homeDir) {
     const text = readTextLf(localPath)
     const requiredSnippets = Array.isArray(mirror.requiredSnippets) ? mirror.requiredSnippets : []
     const forbiddenSnippets = Array.isArray(mirror.forbiddenSnippets) ? mirror.forbiddenSnippets : []
-    const missingSnippets = requiredSnippets.filter((s) => !text.includes(String(s)))
-    const hitForbidden = forbiddenSnippets.filter((s) => text.includes(String(s)))
+    const missingSnippets = requiredSnippets.filter((s) => !text.includes(normalizeLf(String(s))))
+    const hitForbidden = forbiddenSnippets.filter((s) => text.includes(normalizeLf(String(s))))
 
     if (missingSnippets.length > 0 || hitForbidden.length > 0) {
       driftedCount += 1
@@ -342,7 +522,8 @@ export function runKitDriftCheck(options = {}) {
     }
   }
 
-  if (!existsSync(configPath)) {
+  const configInfo = inspectPath(configPath)
+  if (configInfo.kind === 'missing') {
     const status = kitSelf.status !== 'aligned' || strict ? 'drifted' : 'aligned'
     return {
       status,
@@ -354,6 +535,22 @@ export function runKitDriftCheck(options = {}) {
       targetRoot,
       kitSelf,
       configStatus: 'missing',
+      personalInstall: { enabled: false, status: 'skipped' },
+      enterpriseMirrors: { enabled: false, status: 'skipped' },
+    }
+  }
+  if (configInfo.kind !== 'file') {
+    return {
+      status: 'error',
+      exitCode: 1,
+      selfOnly: false,
+      strict,
+      kitRoot,
+      configPath,
+      targetRoot,
+      kitSelf,
+      configStatus: 'invalid_config_path',
+      error: `invalid_config_path:${configInfo.kind}`,
       personalInstall: { enabled: false, status: 'skipped' },
       enterpriseMirrors: { enabled: false, status: 'skipped' },
     }
@@ -532,6 +729,17 @@ function main() {
   process.exitCode = report.exitCode
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {
+function isDirectMain() {
+  if (!process.argv[1]) return false
+  try {
+    const lhs = realpathSync(process.argv[1])
+    const rhs = realpathSync(fileURLToPath(import.meta.url))
+    return process.platform === 'win32' ? lhs.toLowerCase() === rhs.toLowerCase() : lhs === rhs
+  } catch {
+    return false
+  }
+}
+
+if (isDirectMain()) {
   main()
 }

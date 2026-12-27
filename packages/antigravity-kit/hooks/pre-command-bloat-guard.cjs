@@ -11,10 +11,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectTranscriptTail, isAutomatedSession } = require('./habit-coach.cjs');
-const { isHookDisabled, loadKitConfig } = require('./lib/config-loader.cjs');
+const {
+  extractToolCall,
+  isHookDisabled,
+  isPlainObject,
+  isSafeStateKey,
+  loadKitConfig,
+  parseEventStdin,
+  parseJsonObjectString,
+  parsePositiveThreshold,
+} = require('./lib/config-loader.cjs');
 
 const SHELL_META_RE = /(?:&&|\|\||[;|><&\r\n`]|\$\()/;
-const SAFE_UNQUOTED_TOKEN_RE = /^[A-Za-z0-9_./:~=,@+-]+$/;
+const SAFE_UNQUOTED_TOKEN_RE = /^[A-Za-z0-9_./:~+-][A-Za-z0-9_./:=~+-]*$/;
 
 const BURST_WINDOW_MS = 180 * 1000;
 const BURST_THRESHOLD = 8;
@@ -23,11 +32,10 @@ const MAX_TRACKED_CONVS = 40;
 
 function readJsonSafe(filePath) {
   try {
-    if (!filePath || !fs.existsSync(filePath)) return {};
-    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
-    return parsed && typeof parsed === 'object' ? parsed : {};
+    if (!filePath || !fs.existsSync(filePath)) return Object.create(null);
+    return parseJsonObjectString(fs.readFileSync(filePath, 'utf8')) || Object.create(null);
   } catch {
-    return {};
+    return Object.create(null);
   }
 }
 
@@ -49,23 +57,42 @@ function writeStateSafe(statePath, state) {
   }
 }
 
+function stripQuotedAndFdRedirects(cmdLine) {
+  return String(cmdLine || '')
+    .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, '""')
+    .replace(/\b[0-9]*>&[0-9]+\b/g, ' ')
+    .replace(/\b[0-9]*>\s*\/dev\/null\b/gi, ' ');
+}
+
 function isUnboundedDumpCommand(cmdLine) {
   const raw = String(cmdLine || '').trim();
   if (!raw) return false;
+  const cleaned = stripQuotedAndFdRedirects(raw);
   const hasBoundedModifier =
-    /(?:^|\s)(?:-Head|-Tail|-TotalCount|-First|-Last|-n\b|--max-count\b|--stat\b|--shortstat\b|--name-only\b|--name-status\b|--oneline\s+-n\b|-[0-9]+\b)/i.test(
-      raw
+    /(?:^|\s)(?:-Head|-Tail|-TotalCount|-First|-Last|--max-count\b|--stat\b|--shortstat\b|--name-only\b|--name-status\b|--oneline\s+-n\b|-[0-9]+\b)/i.test(
+      cleaned
     ) ||
-    /(?:\|\s*(?:Select-Object|Select-String|head\b|tail\b|findstr\b|Measure-Object|wc\b)|(?:>|Out-File))/i.test(raw);
+    /(?:\b(?:git\s+log|head|tail|journalctl)\b[^;&|]*\s-n(?:\s+\d+|\d+)\b)/i.test(cleaned) ||
+    /(?:\|\s*(?:Select-Object|Select-String|head\b|tail\b|findstr\b|Measure-Object|wc\b)|(?:>|Out-File))/i.test(
+      cleaned
+    );
   if (hasBoundedModifier) return false;
 
-  if (/(?:^|[;&|]\s*)(?:Get-Content|gc|cat|type)\s+/i.test(raw)) {
+  if (/(?:^|[;&|]\s*)(?:Get-Content|gc|cat|type)\s+/i.test(cleaned)) {
     return true;
   }
-  if (/\bgit\b[^;&|]*\b(?:diff|log)\b/i.test(raw)) {
+  if (/\bgit\b[^;&|]*\b(?:diff|log)\b/i.test(cleaned)) {
     return true;
   }
   return false;
+}
+
+function quoteScriptPathForShell(scriptPath) {
+  if (process.platform === 'win32') {
+    if (/[%!&|<>^"`$\r\n]/.test(scriptPath)) return null;
+    return `"${scriptPath}"`;
+  }
+  return `'${scriptPath.replace(/'/g, "'\\''")}'`;
 }
 
 function buildSlimWrappedCommand(cmdLine, cfg) {
@@ -74,6 +101,8 @@ function buildSlimWrappedCommand(cmdLine, cfg) {
   if (SHELL_META_RE.test(raw)) return null;
   const slimScript = path.join(__dirname, 'slim-run.cjs');
   if (!fs.existsSync(slimScript)) return null;
+  const quotedScript = quoteScriptPathForShell(slimScript);
+  if (!quotedScript) return null;
 
   const slimCfg = (cfg && cfg.commandSlimming) || {};
   const maxLines =
@@ -90,7 +119,7 @@ function buildSlimWrappedCommand(cmdLine, cfg) {
     return null;
   }
 
-  return `node "${slimScript}" --max-lines ${maxLines} --max-bytes ${maxBytes} -- ${tokens.join(' ')}`;
+  return `node ${quotedScript} --max-lines ${maxLines} --max-bytes ${maxBytes} -- ${tokens.join(' ')}`;
 }
 
 function evaluateCommandBloatGuard(event, options = {}) {
@@ -98,36 +127,44 @@ function evaluateCommandBloatGuard(event, options = {}) {
     if (!event || typeof event !== 'object') return { decision: 'allow' };
     if (isAutomatedSession(event)) return { decision: 'allow' };
 
-    const tc = event.toolCall && typeof event.toolCall === 'object' ? event.toolCall : null;
-    const name = String((tc && tc.name) || event.tool_name || event.toolName || '').trim();
-    if (name !== 'run_command') return { decision: 'allow' };
+    const tc = extractToolCall(event);
+    if (!tc || tc.name !== 'run_command') return { decision: 'allow' };
 
     const cfg = loadKitConfig(options);
     if (isHookDisabled(cfg, 'pre-command-bloat-guard')) return { decision: 'allow' };
-    const dumpTokens = Number(cfg.contextThresholds.cmdDumpTokens) || 100000;
-    const burstTokens = Number(cfg.contextThresholds.cmdBurstTokens) || 120000;
+    const dumpTokens = parsePositiveThreshold(cfg.contextThresholds.cmdDumpTokens, 100000);
+    const burstTokens = parsePositiveThreshold(cfg.contextThresholds.cmdBurstTokens, 120000);
 
-    const activeTokens = Number.isFinite(Number(options.activeTokensOverride))
-      ? Number(options.activeTokensOverride)
-      : inspectTranscriptTail(event.transcriptPath, event.initialNumSteps).activeTokens;
+    const activeTokens =
+      typeof options.activeTokensOverride === 'number' && Number.isFinite(options.activeTokensOverride)
+        ? options.activeTokensOverride
+        : inspectTranscriptTail(event.transcriptPath, event.initialNumSteps).activeTokens;
     if (activeTokens < dumpTokens) {
       return { decision: 'allow' };
     }
 
-    const args = (tc && (tc.args || tc.arguments)) || {};
-    const cmdLine = String(args.CommandLine || args.command || '').trim();
+    const args = tc.args || {};
+    const cmdKey = Object.prototype.hasOwnProperty.call(args, 'CommandLine')
+      ? 'CommandLine'
+      : Object.prototype.hasOwnProperty.call(args, 'command')
+        ? 'command'
+        : 'CommandLine';
+    const cmdLine = String(args[cmdKey] || '').trim();
     const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
     const statePath = Object.prototype.hasOwnProperty.call(options, 'statePath')
       ? options.statePath
       : path.join(cfg.telemetryDir, 'cmd-bloat-state.json');
-    const cid = String(event.conversationId || '').trim() || '_default';
+    const rawCid = String(event.conversationId || '').trim() || '_default';
+    const cid = isSafeStateKey(rawCid) ? rawCid : '_unsafe_cid';
 
     const state = readJsonSafe(statePath);
-    if (!state.conversations || typeof state.conversations !== 'object') {
-      state.conversations = {};
+    if (!isPlainObject(state.conversations)) {
+      state.conversations = Object.create(null);
     }
     const prev =
-      state.conversations[cid] && typeof state.conversations[cid] === 'object' ? state.conversations[cid] : {};
+      Object.prototype.hasOwnProperty.call(state.conversations, cid) && isPlainObject(state.conversations[cid])
+        ? state.conversations[cid]
+        : {};
     const lastNudgeMs = Number.isFinite(Number(prev.lastNudgeMs)) ? Number(prev.lastNudgeMs) : 0;
     const recentCmds = Array.isArray(prev.cmdsMs)
       ? prev.cmdsMs.map(Number).filter((ts) => Number.isFinite(ts) && nowMs - ts <= BURST_WINDOW_MS && ts <= nowMs + 5000)
@@ -149,7 +186,7 @@ function evaluateCommandBloatGuard(event, options = {}) {
         writeStateSafe(statePath, state);
         return {
           decision: 'allow',
-          overwrite: { CommandLine: wrappedCmd },
+          overwrite: { [cmdKey]: wrappedCmd },
         };
       }
     }
@@ -199,7 +236,7 @@ if (require.main === module) {
   let out = { decision: 'allow' };
   try {
     const raw = fs.readFileSync(0, 'utf8');
-    const event = JSON.parse(raw || '{}');
+    const event = parseEventStdin(raw);
     out = evaluateCommandBloatGuard(event);
   } catch {
     out = { decision: 'allow' };

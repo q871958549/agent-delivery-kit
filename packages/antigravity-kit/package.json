@@ -1,6 +1,6 @@
 {
   "name": "antigravity-kit",
-  "version": "0.6.1",
+  "version": "1.4.0",
   "description": "Portable, zero-dependency Antigravity optimization kit: concise communication style, quota & routing guardrails, fail-open hooks, generic desktop-launcher MCP, dynamic multi-agent workflows, and cross-machine sync installer.",
   "license": "Apache-2.0",
   "files": [
@@ -13,10 +13,12 @@
     "hooks/",
     "plugins/",
     "workflows/",
-    "scripts/"
+    "skills/",
+    "scripts/",
+    "docs/"
   ],
   "scripts": {
-    "test": "node --test hooks/tests/*.test.cjs",
+    "test": "node --test hooks/tests/*.test.cjs && node --test skills/skills.test.mjs skills/workflows-pack.test.mjs",
     "test:desktop-launcher": "python3 -B -m unittest discover -s plugins/desktop-launcher/server -p \"test_*.py\" -v",
     "test:install": "pwsh -NoProfile -NonInteractive -File scripts/test-install.ps1"
   },

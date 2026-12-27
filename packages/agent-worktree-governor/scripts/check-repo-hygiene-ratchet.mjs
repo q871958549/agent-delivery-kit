@@ -27,7 +27,7 @@ export const DOCS_ADHOC_NAME_RE =
   /(?:-(?:202\d-\d{2}(?:-\d{2})?|202\d{5})|(?:^|-)(?:audit|review|analysis|diagnosis|report|snapshot|postmortem|retrospective)(?:-|\.|$)|-(?:release|iteration|branch|rootcause|evidence)\.md$)/i
 export const DOCS_EXEMPT_RE = /-(?:blueprint|roadmap|user-guide)\.md$/i
 export const STANDARD_TOP_SCRIPT_RE =
-  /^(?:check|verify|audit|test|query|sync|gen|measure|report|export|build|install|gitea|pr|dev|release|gc)-|^worktree(?:-|\.)|[.-]baseline\.json$/i
+  /^(?:check|verify|audit|test|query|sync|gen|measure|report|export|build|install|gitea|pr|dev|release|gc|antigravity|workflow)-|^worktree(?:-|\.)|[.-]baseline\.json$/i
 
 function normalizePath(p) {
   return String(p).replace(/\\/g, '/')
@@ -105,6 +105,8 @@ export function collectRepoHygieneSnapshot(repoRoot = REPO_ROOT) {
     cwd: repoRoot,
     encoding: 'utf8',
     maxBuffer: 16 * 1024 * 1024,
+    timeout: 10000,
+    stdio: ['ignore', 'pipe', 'pipe'],
   })
   const modes = new Map()
   for (const record of out.split('\0')) {

@@ -246,7 +246,14 @@ function runSlimCommand({
     }
     res = spawnSync(cmd[0], cmd.slice(1), { ...spawnOpts, shell: false });
     if (res.error && res.error.code === 'ENOENT' && process.platform === 'win32') {
-      res = spawnSync(cmd.join(' '), { ...spawnOpts, shell: true });
+      const safeCmd = cmd.map((part) => {
+        const s = String(part);
+        if (/^[A-Za-z0-9_./:=\\-]+$/.test(s)) return s;
+        return `"${s.replace(/"/g, '""')}"`;
+      });
+      if (safeCmd.every((s) => !/[%!&|<>^\r\n]/.test(s))) {
+        res = spawnSync(safeCmd.join(' '), { ...spawnOpts, shell: true });
+      }
     }
   }
 

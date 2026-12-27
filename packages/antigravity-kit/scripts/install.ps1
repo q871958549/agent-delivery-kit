@@ -97,6 +97,23 @@ function Build-InstallPlan {
       }
     }
 
+    $skillsSrc = Join-Path $KitRoot 'skills'
+    $skillsDst = Join-Path $pluginDst 'skills'
+    if (Test-Path -LiteralPath $skillsSrc -PathType Container) {
+      $skillFiles = Get-ChildItem -LiteralPath $skillsSrc -Recurse -File -ErrorAction SilentlyContinue |
+        Where-Object {
+          -not $_.Name.StartsWith('.') -and $_.Name -notmatch '\.(test|spec)\.[cm]?[jt]s$'
+        }
+      foreach ($f in $skillFiles) {
+        $rel = $f.FullName.Substring($skillsSrc.Length).TrimStart('\', '/').Replace('\', '/')
+        $items.Add([pscustomobject]@{
+          Rel = "plugins/antigravity-kit/skills/$rel"
+          Src = $f.FullName
+          Dst = (Join-Path $skillsDst $rel)
+        }) | Out-Null
+      }
+    }
+
     if ($IncludeWorkflows) {
       $wfSrc = Join-Path $KitRoot 'workflows'
       $wfDst = Join-Path $TargetRoot 'workflows'

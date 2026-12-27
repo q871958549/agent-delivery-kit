@@ -77,3 +77,30 @@ pwsh -NoProfile -NonInteractive -File ./packages/antigravity-kit/scripts/install
 | `hooks/guard-secrets.cjs` | Prevents `git add` / `git commit` on `.env.prod`, keys, certs, and custom patterns |
 | `plugins/desktop-launcher/` | Windows `WinSta0\Default` bridge & MCP server to open/reveal apps and paths visibly |
 | `workflows/` | `run_workflow` templates for parallel pre-PR review, conflict triage, and CI diagnosis |
+| `skills/agy-workflow-orchestration/` | Dynamic `run_workflow` orchestration guide (`agent`, `parallel`, `pipeline`, `phase`, `trajectory`, stateful reviewer + `branch`), 5 fuzz-hardened blueprints (`scripts/*.py`), and `references/workflow_patterns.md` |
+| `skills/agy-lifecycle-hooks/` | Six-event `hooks.json` protojson contract, `0-based` `invocationNum` debounce, `overwrite`/`overwriteResult`, `Stop` gates & `user_markdown` canary + `references/hooks_cookbook.md` |
+| `skills/agy-context-hygiene/` | `24,000` B / `20,000` tokens rule budget hygiene, `.agents/skills.json` `inherits` sharing, `.antigravityignore` & tiered routing |
+| `docs/01-context-economics-and-20k-budget.md` | Field Manual Vol. 1: 24,000 B truncation, 20,000-token `defaultRulesBudget` silent demotion, progressive disclosure funnel, `.agents/skills.json` reuse, and 5-tier model routing |
+| `docs/02-lifecycle-hooks-harness-engineering.md` | Field Manual Vol. 2: 6 lifecycle events, Grouped vs Flat redlines, camelCase protojson contracts, `0-based` `invocationNum` debounce, `overwrite`/`overwriteResult`, `Stop` gates, and `HK001`–`HK008` |
+| `docs/03-dynamic-workflows-and-subagent-patterns.md` | Field Manual Vol. 3: `run_workflow` vs `/swarm` vs `invoke_subagent`, JSON Schema `finish` contracts, stateful reviewer handles, `trajectory()`, isolated workspaces, and `WF001`–`WF008` |
+| `docs/04-mcp-apps-sidecars-and-control-plane.md` | Field Manual Vol. 4: SEP-1865 MCP Apps, `ConversationService` Connect HTTP+JSON, scheduled `sidecar.json`, Python SDK streaming interception, and `SC001`–`SC003` |
+| `docs/05-python-sdk-headless-ci-evals.md` | Field Manual Vol. 5: Headless `google-antigravity` Python SDK CI evaluations, dual-mode live/mock contracts, read-only `LocalAgentConfig` defaults, and JUnit XML reporting |
+| `docs/06-empirical-cache-and-compaction-physics.md` | Field Manual Vol. 6: Empirical KV-cache hit physics, 4-dimension cache-bust attribution (model switch, idle TTL, post-compaction re-reads, >=20KB outputs), retry-spiral forensics, and bounded-memory streaming transcript auditing |
+
+## Companion `agent-delivery` CLI & MCP Commands
+
+| Command / Tool | Mode | Purpose |
+| :--- | :--- | :--- |
+| `agent-delivery agy-scaffold [dir] [--profile minimal\|standard\|full] [--apply]` | dry-run default | Scaffolds lean `AGENTS.md`, protojson `.agents/hooks.json` + scripts, optional `.agents/skills.json`, and stack-aware `.antigravityignore` |
+| `agent-delivery agy-migrate [dir] [--dry-run\|--apply]` | dry-run default | Splits bloated `CLAUDE.md`/`.cursorrules`/`.windsurfrules`/`AGENTS.md` into lean `AGENTS.md` + `.agents/skills/*/SKILL.md` + `.agents/backups/*.bak` and normalizes workflows/hooks/plugins |
+| `agent-delivery agy-mcp-app [dir] [--name <kebab>] [--title <text>] [--runtime node\|python] [--apply]` | dry-run default | Scaffolds a zero-dependency SEP-1865 MCP App plugin (`plugin.json`, `mcp_config.json`, stdio server, CSP-safe `assets/app.html`) passing strict `agy-lint` 100/100 |
+| `agent-delivery antigravity-ignore [--target dir] [--audit] [--check]` | read/write | Detects monorepo stacks recursively (default `maxDepth = 3`, symlink/ELOOP-safe) and manages high-noise `.antigravityignore` patterns (`**/.next/`, `**/*.js.map`, `**/TestResults/`, etc.) |
+| `agent-delivery agy-lint [dir] [--strict] [--json]` | read-only | Full-stack static linter (`HK`, `PL`, `MC`, `JS`, `SC`, `SK`, `WF`, `RB`) scoring 0–100 |
+| `agent-delivery agy-doctor [dir] [--strict] [--max-depth n] [--markdown\|--json]` | read-only | Unified 0–100 readiness doctor aggregating rules budget (25), `.antigravityignore` depth-3 isolation (20), `agy-lint` contracts (25), `workflow-lint` safety (15), and pure-local MCP readiness (15) with S/A/B/C/D grades and ROI-sorted actions |
+| `agent-delivery agy-sdk-harness [dir] [--suite-name slug] [--dry-run\|--apply]` | dry-run default | Generates dual-mode (Live `google-antigravity` SDK + Offline Mock Contract) Python CI eval suite, strict `eval-cases.json`, and GitHub/Gitea Actions workflow templates |
+| `agent-delivery agy-trajectory <transcript.jsonl> [--strict] [--json]` | read-only | Streams `transcript.jsonl` in bounded memory (<30MB even on 100MB+ logs) to audit weighted KV-cache hit %, 4-dimension cache-bust attribution, retry spirals, Top-N token spikes, and actionable prescriptions |
+| `diagnose_antigravity_setup` (MCP) | read-only | Runs unified 0–100 Antigravity readiness diagnostics and returns graded findings and ROI-sorted remediation actions |
+| `audit_conversation_trajectory` (MCP) | read-only | Runs read-only streaming `.jsonl` KV-cache & compaction forensics with strict regular-file and optional `allowedRoot` containment checks |
+| `plan_antigravity_migration` (MCP) | read-only | Dry-run migration planner returning token savings & split plan without touching disk |
+
+> **Sync note**: Runtime components under `rules/`, `hooks/`, `skills/`, and `workflows/` are synced via `install.sh` / `install.ps1` (excluding `*.test.*` / `*.spec.*`) and verified by `check:kit-drift`. `docs/` is packaged with `packages/antigravity-kit` for reference and is not copied into `~/.gemini/config/plugins/antigravity-kit/`.
