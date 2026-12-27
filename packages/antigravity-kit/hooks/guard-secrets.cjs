@@ -92,7 +92,7 @@ const PROTECTED_CONFIG_MARKERS = [
   '.config/antigravity-kit/local.env.json',
   'packages/antigravity-kit/hooks/',
   'packages/antigravity-kit/hooks.json',
-  '/.gemini/config/plugins/',
+  '/.gemini/config/plugins/antigravity-kit/',
 ];
 
 const SECRET_OUTPUT_PATTERNS = [
