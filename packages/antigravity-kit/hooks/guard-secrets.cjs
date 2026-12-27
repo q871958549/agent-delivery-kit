@@ -1,15 +1,19 @@
 'use strict';
 /**
- * Antigravity PreToolUse Hook —— 守护生产密钥与私钥文件，禁止通过 git add/commit 纳入版本控制。
- * 支持通过 ~/.config/antigravity-kit/local.env.json 中的 secretGuard.extraPatterns 扩展私有文件黑名单。
- * 100% fail-open：任何解析/非 run_command/只读查询均返回 {"decision":"allow"}。
+ * Antigravity Security Guard Hook —— 守护生产密钥、私钥文件与钩子配置，
+ * 覆盖 PreToolUse (run_command / read_file / write_file / edit_file) 与 PostToolUse 输出脱敏，
+ * 并支持 `--pre-commit` 模式通过 `git diff --cached --name-only` 扫描暂存文件。
+ * 安全边界遵循 fail-closed：解析异常或 argsParseError 时拒绝放行。
  */
+const { execFileSync } = require('node:child_process');
 const fs = require('node:fs');
 const {
+  extractCommandLine,
+  extractFilePath,
   extractToolCall,
   isHookDisabled,
   loadKitConfig,
-  parseEventStdin,
+  parseEventStdinStrict,
 } = require('./lib/config-loader.cjs');
 
 const DEFAULT_SECRET_PATTERNS = [
@@ -17,13 +21,18 @@ const DEFAULT_SECRET_PATTERNS = [
   'appsettings.Production.json',
   '.env.production',
   '.env.prod',
+  '.env.local',
+  '.env',
   'alertmanager.yml',
   'external-deps.json',
   'docker/certs/',
   'tempkey.rsa',
   'tempkey.jwk',
   'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
   'id_ed25519',
+  '.p12',
   '.pfx',
   '.pem',
   '.key',
@@ -42,120 +51,74 @@ const GIT_GLOBAL_OPTS_WITH_VALUE = new Set([
   '--list-cmds',
 ]);
 
-function tokenizeShellSimple(cmd) {
-  const tokens = [];
-  let current = '';
-  let quote = null;
-  let hasToken = false;
-  for (let i = 0; i < cmd.length; i += 1) {
-    const ch = cmd[i];
-    if (quote) {
-      if (quote === '"' && ch === '\\' && i + 1 < cmd.length) {
-        current += cmd[i + 1];
-        i += 1;
-      } else if (ch === quote) {
-        quote = null;
-      } else {
-        current += ch;
-      }
-      hasToken = true;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < cmd.length) {
-      current += cmd[i + 1];
-      i += 1;
-      hasToken = true;
-      continue;
-    }
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      hasToken = true;
-      continue;
-    }
-    if (ch === ';' || ch === '|' || ch === '&' || ch === '\n' || ch === '\r') {
-      if (hasToken) {
-        tokens.push(current);
-        current = '';
-        hasToken = false;
-      }
-      tokens.push('|');
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      if (hasToken) {
-        tokens.push(current);
-        current = '';
-        hasToken = false;
-      }
-      continue;
-    }
-    current += ch;
-    hasToken = true;
-  }
-  if (hasToken) tokens.push(current);
-  return tokens;
-}
+const READ_COMMANDS = new Set([
+  'cat',
+  'head',
+  'tail',
+  'less',
+  'more',
+  'grep',
+  'egrep',
+  'fgrep',
+  'rg',
+  'awk',
+  'sed',
+  'type',
+  'get-content',
+  'gc',
+  'base64',
+  'xxd',
+  'od',
+  'strings',
+  'nl',
+  'bat',
+]);
 
-function isGitStagingCommand(cmd) {
-  const tokens = tokenizeShellSimple(cmd);
-  for (let i = 0; i < tokens.length; i += 1) {
-    const tok = tokens[i];
-    const base = tok.replace(/\\/g, '/').split('/').pop().toLowerCase();
-    if (base !== 'git' && base !== 'git.exe') continue;
-    let j = i + 1;
-    while (j < tokens.length && tokens[j] !== '|') {
-      const arg = tokens[j];
-      if (GIT_GLOBAL_OPTS_WITH_VALUE.has(arg)) {
-        j += 2;
-        continue;
-      }
-      if (/^--(?:git-dir|work-tree|namespace|super-prefix|exec-path|config-env)=/.test(arg) || /^-[Cc].+/.test(arg)) {
-        j += 1;
-        continue;
-      }
-      if (arg.startsWith('-')) {
-        j += 1;
-        continue;
-      }
-      if (GIT_STAGING_SUBCOMMANDS.has(arg.toLowerCase())) {
-        return true;
-      }
-      break;
-    }
-  }
-  return false;
+const WRITE_OR_MUTATE_COMMANDS = new Set([
+  'rm',
+  'mv',
+  'cp',
+  'chmod',
+  'chown',
+  'tee',
+  'truncate',
+  'dd',
+  'install',
+  'ln',
+]);
+
+const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh', 'eval', 'cmd', 'cmd.exe', 'pwsh', 'powershell']);
+const PROTECTED_CONFIG_MARKERS = [
+  '.config/antigravity-kit/local.env.json',
+  'packages/antigravity-kit/hooks/',
+  'packages/antigravity-kit/hooks.json',
+  '/.gemini/config/plugins/',
+];
+
+const SECRET_OUTPUT_PATTERNS = [
+  {
+    re: /-----BEGIN (?:RSA |DSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |DSA |EC |OPENSSH )?PRIVATE KEY-----|$)/g,
+    replacement: '[REDACTED_PRIVATE_KEY]',
+  },
+  {
+    re: /\b(?:ghp_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{12,}|sk-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16})\b/g,
+    replacement: '[REDACTED_TOKEN]',
+  },
+];
+
+function normalizeForMatch(value) {
+  return String(value ?? '')
+    .replace(/\\/g, '/')
+    .replace(/\/+/g, '/')
+    .toLowerCase();
 }
 
 function escapeRegExp(s) {
   return String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function matchesSecretPattern(normCmd, rawPattern) {
-  const p = rawPattern.replace(/\\/g, '/').toLowerCase();
-  if (!normCmd.includes(p)) return false;
-  if (p === '.env.prod' || p === '.env.production') {
-    const re = new RegExp(
-      `${escapeRegExp(p)}(?!\\.(?:example|template)(?=$|[\\s"'\`;|&)]))(?=$|[\\s"'\`;|&)./])`,
-      'i'
-    );
-    return re.test(normCmd);
-  }
-  if (p === '.pem' || p === '.key') {
-    const re = new RegExp(
-      `${escapeRegExp(p)}(?!\\.(?:example|sample)(?=$|[\\s"'\`;|&)]))(?=$|[\\s"'\`;|&).])`,
-      'i'
-    );
-    return re.test(normCmd);
-  }
-  return true;
-}
-
-function evaluateCommand(cmd, options = {}) {
-  if (typeof cmd !== 'string' || !cmd) return null;
-  if (!isGitStagingCommand(cmd)) return null;
-
-  const cfg = loadKitConfig(options);
-  if (isHookDisabled(cfg, 'guard-secrets')) return null;
+function getEffectivePatterns(options = {}) {
+  const cfg = options._loadedConfig || loadKitConfig(options);
   const rawExtra = Array.isArray(options.extraPatterns)
     ? options.extraPatterns
     : Array.isArray(cfg.secretGuard && cfg.secretGuard.extraPatterns)
@@ -165,38 +128,543 @@ function evaluateCommand(cmd, options = {}) {
     .filter((item) => typeof item === 'string')
     .map((item) => item.trim())
     .filter(Boolean);
-  const patterns = [...DEFAULT_SECRET_PATTERNS, ...extra];
-  const normCmd = cmd.replace(/\\/g, '/').toLowerCase();
-
-  const hit = patterns.find((p) => matchesSecretPattern(normCmd, p));
-  return hit || null;
+  return [...DEFAULT_SECRET_PATTERNS, ...extra];
 }
 
-if (require.main === module) {
-  let out = { decision: 'allow' };
+function tokenizeShellSimple(cmd, options = {}) {
+  const preserveBackslash = Boolean(options.preserveBackslash);
+  const tokens = [];
+  let current = '';
+  let quote = null;
+  let hasToken = false;
+  const src = String(cmd || '');
+
+  const flushToken = () => {
+    if (hasToken) {
+      tokens.push(current);
+      current = '';
+      hasToken = false;
+    }
+  };
+
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < src.length) {
+        if (src[i + 1] === '\n') {
+          i += 1;
+          continue;
+        }
+        if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+          i += 2;
+          continue;
+        }
+        if (preserveBackslash && src[i + 1] !== '"' && src[i + 1] !== '\\') {
+          current += ch;
+        } else {
+          current += src[i + 1];
+          i += 1;
+        }
+      } else if (ch === quote) {
+        quote = null;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      if (src[i + 1] === '\n') {
+        i += 1;
+        continue;
+      }
+      if (src[i + 1] === '\r' && src[i + 2] === '\n') {
+        i += 2;
+        continue;
+      }
+      if (preserveBackslash && /[A-Za-z0-9._-]/.test(src[i + 1])) {
+        current += '/';
+        hasToken = true;
+        continue;
+      }
+      current += src[i + 1];
+      i += 1;
+      hasToken = true;
+      continue;
+    }
+    if (ch === '#' && !hasToken) {
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') {
+        i += 1;
+      }
+      if (i < src.length) {
+        tokens.push('|');
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      hasToken = true;
+      continue;
+    }
+    if (ch === ';' || ch === '|' || ch === '&' || ch === '(' || ch === ')' || ch === '`' || ch === '\n' || ch === '\r') {
+      flushToken();
+      tokens.push('|');
+      continue;
+    }
+    if (/\s/.test(ch)) {
+      flushToken();
+      continue;
+    }
+    current += ch;
+    hasToken = true;
+  }
+  flushToken();
+  return tokens;
+}
+
+function splitSegments(tokens) {
+  const segments = [];
+  let cur = [];
+  for (const tok of tokens) {
+    if (tok === '|') {
+      if (cur.length > 0) {
+        segments.push(cur);
+        cur = [];
+      }
+    } else {
+      cur.push(tok);
+    }
+  }
+  if (cur.length > 0) segments.push(cur);
+  return segments;
+}
+
+function stripLeadingAssignments(seg) {
+  let idx = 0;
+  while (idx < seg.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(seg[idx])) {
+    idx += 1;
+  }
+  return seg.slice(idx);
+}
+
+function extractBaseName(tok) {
+  return normalizeForMatch(tok).split('/').pop() || '';
+}
+
+function parseGitCommand(seg) {
+  const body = stripLeadingAssignments(seg);
+  if (body.length === 0) return null;
+  const base = extractBaseName(body[0]);
+  if (base !== 'git' && base !== 'git.exe') return null;
+  let j = 1;
+  let repoDir = '';
+  while (j < body.length) {
+    const arg = body[j];
+    if (arg === '-C' && j + 1 < body.length) {
+      repoDir = body[j + 1];
+      j += 2;
+      continue;
+    }
+    if (/^-C.+/.test(arg)) {
+      repoDir = arg.slice(2);
+      j += 1;
+      continue;
+    }
+    if (GIT_GLOBAL_OPTS_WITH_VALUE.has(arg)) {
+      j += 2;
+      continue;
+    }
+    if (/^--(?:git-dir|work-tree|namespace|super-prefix|exec-path|config-env)=/.test(arg) || /^-c.+/.test(arg)) {
+      j += 1;
+      continue;
+    }
+    if (arg.startsWith('-')) {
+      j += 1;
+      continue;
+    }
+    return { subcommand: arg.toLowerCase(), args: body.slice(j + 1), repoDir };
+  }
+  return null;
+}
+
+function matchesSecretPattern(normToken, rawPattern) {
+  const p = normalizeForMatch(rawPattern);
+  if (!p || !normToken) return false;
+  const clean = normToken.replace(/^['"]+|['"]+$/g, '');
+  if (!clean) return false;
+  if (p === '.env') {
+    return /(?:^|\/)\.env$/.test(clean);
+  }
+  if (p === '.env.local') {
+    const m = clean.match(/(?:^|\/)\.env\.local(.*)$/i);
+    if (!m) return false;
+    const tail = m[1];
+    if (/^\.(?:example|template|sample)$/i.test(tail)) return false;
+    return true;
+  }
+  if (p === '.env.prod' || p === '.env.production') {
+    const m = clean.match(new RegExp(`(?:^|/)${escapeRegExp(p)}(.*)$`, 'i'));
+    if (!m) return false;
+    const tail = m[1];
+    if (/^\.(?:example|template|sample)$/i.test(tail)) return false;
+    if (tail && !/^[._/-]/.test(tail) && !/^uction/i.test(tail)) return false;
+    if (p === '.env.prod' && /^uction/i.test(tail)) {
+      const rest = tail.slice(6);
+      if (/^\.(?:example|template|sample)$/i.test(rest)) return false;
+      if (rest && !/^[._/-]/.test(rest)) return false;
+    }
+    return true;
+  }
+  if (p === '.pem' || p === '.key' || p === '.pfx' || p === '.p12') {
+    const m = clean.match(new RegExp(`${escapeRegExp(p)}(.*)$`, 'i'));
+    if (!m) return false;
+    const tail = m[1];
+    if (/^\.(?:example|sample|template)$/i.test(tail)) return false;
+    return tail === '' || tail.startsWith('.');
+  }
+  if (p === 'id_rsa' || p === 'id_dsa' || p === 'id_ecdsa' || p === 'id_ed25519') {
+    const m = clean.match(new RegExp(`(?:^|/)${escapeRegExp(p)}(.*)$`, 'i'));
+    if (!m) return false;
+    const tail = m[1];
+    if (/^\.pub$/i.test(tail) || /^\.(?:example|sample|template)$/i.test(tail)) return false;
+    return tail === '' || tail.startsWith('.') || tail.startsWith('_');
+  }
+  if (p.endsWith('/')) {
+    return clean.includes(p);
+  }
+  return clean.includes(p);
+}
+
+function findPatternInTokens(tokens, patterns) {
+  for (const tok of tokens) {
+    const normTok = normalizeForMatch(tok);
+    for (const pattern of patterns) {
+      if (matchesSecretPattern(normTok, pattern)) return pattern;
+    }
+    const eqIdx = normTok.indexOf('=');
+    if (eqIdx > 0 && eqIdx < normTok.length - 1) {
+      const rhs = normTok.slice(eqIdx + 1).replace(/^@/, '');
+      for (const pattern of patterns) {
+        if (matchesSecretPattern(rhs, pattern)) return pattern;
+      }
+    }
+    if (normTok.startsWith('@') && normTok.length > 1) {
+      const stripped = normTok.slice(1);
+      for (const pattern of patterns) {
+        if (matchesSecretPattern(stripped, pattern)) return pattern;
+      }
+    }
+  }
+  return null;
+}
+
+function isProtectedConfigPath(rawPath) {
+  const norm = normalizeForMatch(rawPath);
+  if (!norm) return false;
+  return PROTECTED_CONFIG_MARKERS.some((marker) => {
+    if (marker.endsWith('/')) return norm.includes(marker);
+    return norm.endsWith(marker) || norm.includes(`${marker}.`);
+  });
+}
+
+function isTamperingProtectedConfig(seg, rawCmd) {
+  const body = stripLeadingAssignments(seg);
+  if (body.length === 0) return false;
+  const base = extractBaseName(body[0]);
+  const hasProtectedArg = body.some((t) => isProtectedConfigPath(t));
+  if (hasProtectedArg) {
+    if (WRITE_OR_MUTATE_COMMANDS.has(base)) return true;
+    if (base === 'sed' && body.some((t) => /^-i/i.test(t))) return true;
+    if (base === 'perl' && body.some((t) => /^-[a-z]*i/i.test(t))) return true;
+    if ((base === 'node' || base === 'python' || base === 'python3') && /writefile|write_text|unlink|remove|rename|replace/i.test(rawCmd)) {
+      return true;
+    }
+  }
+  for (let i = 0; i < body.length; i += 1) {
+    const tok = body[i];
+    if (tok === '>' || tok === '>>' || tok === '1>' || tok === '2>') {
+      if (i + 1 < body.length && isProtectedConfigPath(body[i + 1])) return true;
+    } else if (/^[12]?>>?/.test(tok) && isProtectedConfigPath(tok.replace(/^[12]?>>?/, ''))) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function scanGitFilesForSecrets(cwd, gitArgs, patterns) {
   try {
-    const raw = fs.readFileSync(0, 'utf8');
-    const event = parseEventStdin(raw);
-    const tc = extractToolCall(event);
-    if (tc && tc.name === 'run_command') {
-      const cmd = (tc.args && (tc.args.CommandLine || tc.args.command)) || '';
-      const hit = evaluateCommand(cmd);
-      if (hit) {
-        out = {
-          decision: 'deny',
-          reason:
-            `已拦截：命令试图把可能含真实密钥/私钥的文件「${hit}」纳入 Git。` +
-            `请将其保留在 .gitignore 并只通过示例模板（如 .example）提交结构改动。`,
-        };
+    const out = execFileSync('git', gitArgs, {
+      cwd: cwd || process.cwd(),
+      encoding: 'utf8',
+      timeout: 2000,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const files = out.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    return findPatternInTokens(files, patterns);
+  } catch {
+    return null;
+  }
+}
+
+function isBulkGitAdd(args) {
+  return args.some((a) => a === '.' || a === '-A' || a === '--all' || a === '-u' || a === '--update');
+}
+
+function isCommitAll(args) {
+  return args.some((a) => a === '-a' || a === '--all' || /^-[a-z]*a[a-z]*$/i.test(a) && !a.startsWith('--'));
+}
+
+function isWrappedShellExec(seg) {
+  const body = stripLeadingAssignments(seg);
+  if (body.length < 2) return null;
+  const base = extractBaseName(body[0]);
+  if (base === 'eval') {
+    return body.slice(1).join(' ');
+  }
+  if (SHELL_WRAPPERS.has(base)) {
+    for (let i = 1; i < body.length; i += 1) {
+      if (body[i] === '-c' || body[i] === '-lc' || body[i] === '/c' || body[i] === '-Command') {
+        return body.slice(i + 1).join(' ');
+      }
+    }
+  }
+  return null;
+}
+
+function evaluateCommand(cmd, options = {}, _depth = 0) {
+  if (typeof cmd !== 'string' || !cmd) return null;
+  if (_depth > 4) return 'obfuscated-shell-nesting';
+
+  const cfg = options._loadedConfig || loadKitConfig(options);
+  if (isHookDisabled(cfg, 'guard-secrets')) return null;
+  const patterns = getEffectivePatterns({ ...options, _loadedConfig: cfg });
+  const tokens = tokenizeShellSimple(cmd);
+  const winTokens = cmd.includes('\\') ? tokenizeShellSimple(cmd, { preserveBackslash: true }) : null;
+  const segments = splitSegments(tokens);
+  const winSegments = winTokens ? splitSegments(winTokens) : null;
+
+  const inspectSegments = (segs) => {
+    for (let s = 0; s < segs.length; s += 1) {
+      const seg = segs[s];
+      const body = stripLeadingAssignments(seg);
+      if (body.length === 0) continue;
+
+      // 1. Protect hook scripts and local.env.json from agent tampering
+      if (isTamperingProtectedConfig(seg, cmd)) {
+        return 'protected-guard-config';
+      }
+
+      // 2. Unwrap shell -c / eval invocations recursively
+      const inner = isWrappedShellExec(seg);
+      if (inner) {
+        const innerHit = evaluateCommand(inner, { ...options, _loadedConfig: cfg }, _depth + 1);
+        if (innerHit) return innerHit;
+      }
+
+      // 3. Guard `base64 ... | sh` obfuscated execution pipelines
+      const base = extractBaseName(body[0]);
+      if (base === 'base64' && s + 1 < segs.length) {
+        const nextBody = stripLeadingAssignments(segs[s + 1]);
+        if (nextBody.length > 0 && SHELL_WRAPPERS.has(extractBaseName(nextBody[0]))) {
+          return 'encoded-shell-pipeline';
+        }
+      }
+
+      // 4. Check git alias masking (`alias x=git`)
+      if (base === 'alias' && body.some((t) => /=\s*(?:\/[^\s]*\/)?git(?:\.exe)?\b/i.test(t))) {
+        return 'git-alias-bypass';
+      }
+
+      // 5. Git staging commands (explicit token check + staged/bulk index check)
+      const gitCmd = parseGitCommand(seg);
+      if (gitCmd && GIT_STAGING_SUBCOMMANDS.has(gitCmd.subcommand)) {
+        const directHit = findPatternInTokens(gitCmd.args, patterns);
+        if (directHit) return directHit;
+
+        const repoCwd = gitCmd.repoDir || options.cwd || '';
+        if (options.checkStaged !== false && repoCwd) {
+          if (gitCmd.subcommand === 'commit' || gitCmd.subcommand === 'stage') {
+            const stagedHit = scanGitFilesForSecrets(repoCwd, ['diff', '--cached', '--name-only'], patterns);
+            if (stagedHit) return stagedHit;
+          }
+          if (
+            (gitCmd.subcommand === 'add' && isBulkGitAdd(gitCmd.args)) ||
+            (gitCmd.subcommand === 'commit' && isCommitAll(gitCmd.args))
+          ) {
+            const modifiedHit = scanGitFilesForSecrets(repoCwd, ['diff', '--name-only'], patterns);
+            if (modifiedHit) return modifiedHit;
+            if (gitCmd.subcommand === 'add') {
+              const untrackedHit = scanGitFilesForSecrets(
+                repoCwd,
+                ['ls-files', '--others', '--exclude-standard'],
+                patterns
+              );
+              if (untrackedHit) return untrackedHit;
+            }
+          }
+        }
+        continue;
+      }
+
+      // 6. Direct credential reads via run_command (excluding git diff/log/status)
+      if (READ_COMMANDS.has(base)) {
+        const hit = findPatternInTokens(body.slice(1), patterns);
+        if (hit) return hit;
+      }
+      if (base === 'curl' || base === 'wget') {
+        const hit = findPatternInTokens(body.slice(1), patterns);
+        if (hit) return hit;
+      }
+    }
+    return null;
+  };
+
+  return inspectSegments(segments) || (winSegments ? inspectSegments(winSegments) : null);
+}
+
+function evaluateFileAccess(filePath, toolName, options = {}) {
+  const raw = String(filePath || '').trim();
+  if (!raw) return null;
+  const cfg = options._loadedConfig || loadKitConfig(options);
+  if (isHookDisabled(cfg, 'guard-secrets')) return null;
+
+  if (toolName === 'write_file' || toolName === 'edit_file') {
+    if (isProtectedConfigPath(raw)) {
+      return 'protected-guard-config';
+    }
+    return null;
+  }
+
+  if (toolName === 'read_file') {
+    const patterns = getEffectivePatterns({ ...options, _loadedConfig: cfg });
+    return findPatternInTokens([raw], patterns);
+  }
+  return null;
+}
+
+function redactSecrets(text) {
+  let out = String(text ?? '');
+  for (const rule of SECRET_OUTPUT_PATTERNS) {
+    out = out.replace(rule.re, rule.replacement);
+  }
+  return out;
+}
+
+function scanPreCommit(cwd = process.cwd(), options = {}) {
+  const patterns = getEffectivePatterns(options);
+  const nameHit = scanGitFilesForSecrets(cwd, ['diff', '--cached', '--name-only'], patterns);
+  if (nameHit) return { ok: false, reason: `staged secret file matched: ${nameHit}` };
+  try {
+    const diffOut = execFileSync('git', ['diff', '--cached', '-U0'], {
+      cwd,
+      encoding: 'utf8',
+      timeout: 4000,
+      maxBuffer: 4 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    const addedLines = diffOut
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith('+') && !line.startsWith('+++'))
+      .join('\n');
+    for (const rule of SECRET_OUTPUT_PATTERNS) {
+      rule.re.lastIndex = 0;
+      if (rule.re.test(addedLines)) {
+        return { ok: false, reason: `staged diff contains secret material (${rule.replacement})` };
       }
     }
   } catch {
-    out = { decision: 'allow' };
+    return { ok: true, reason: 'no-staged-diff' };
   }
-  process.stdout.write(JSON.stringify(out));
+  return { ok: true, reason: 'clean' };
+}
+
+function handleHookEvent(raw, isPostPhase) {
+  const parsed = parseEventStdinStrict(raw);
+  if (!parsed.ok) {
+    return isPostPhase
+      ? {}
+      : { decision: 'deny', reason: '已拦截（fail-closed）：guard-secrets 无法解析输入事件 JSON。' };
+  }
+  const event = parsed.event;
+  const tc = extractToolCall(event);
+  if (!tc) return isPostPhase ? {} : { decision: 'allow' };
+  if (tc.argsParseError) {
+    return isPostPhase
+      ? {}
+      : { decision: 'deny', reason: '已拦截（fail-closed）：guard-secrets 检测到工具参数解析失败。' };
+  }
+
+  if (isPostPhase || event.hookEventName === 'PostToolUse' || event.toolResult !== undefined) {
+    const rawResult =
+      event.toolResult !== undefined
+        ? event.toolResult
+        : event.tool_response !== undefined
+          ? event.tool_response
+          : event.result;
+    if (typeof rawResult === 'string') {
+      const redacted = redactSecrets(rawResult);
+      if (redacted !== rawResult) {
+        return { overwriteResult: redacted };
+      }
+    }
+    return {};
+  }
+
+  if (tc.name === 'run_command') {
+    const cmd = extractCommandLine(tc.args);
+    const hit = evaluateCommand(cmd, { cwd: event.cwd || event.workingDirectory || '' });
+    if (hit) {
+      return {
+        decision: 'deny',
+        reason:
+          `已拦截：命令触发密钥/配置守卫（${hit}）。` +
+          '请将真实密钥保留在 .gitignore 并仅提交 .example 模板，切勿读取凭据或篡改安全钩子配置。',
+      };
+    }
+  } else if (tc.name === 'read_file' || tc.name === 'write_file' || tc.name === 'edit_file') {
+    const fp = extractFilePath(tc.args);
+    const hit = evaluateFileAccess(fp, tc.name);
+    if (hit) {
+      return {
+        decision: 'deny',
+        reason: `已拦截：${tc.name} 触及受保护的密钥或安全钩子路径（${hit}）。`,
+      };
+    }
+  }
+  return { decision: 'allow' };
+}
+
+if (require.main === module) {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--pre-commit')) {
+    const scan = scanPreCommit(process.cwd());
+    if (!scan.ok) {
+      process.stderr.write(`guard-secrets pre-commit blocked: ${scan.reason}\n`);
+      process.exitCode = 1;
+    } else {
+      process.exitCode = 0;
+    }
+  } else {
+    const isPostPhase = argv.includes('--post') || (argv.indexOf('--phase') >= 0 && argv[argv.indexOf('--phase') + 1] === 'post');
+    let out = isPostPhase ? {} : { decision: 'allow' };
+    try {
+      const raw = fs.readFileSync(0, 'utf8');
+      out = handleHookEvent(raw, isPostPhase);
+    } catch {
+      out = isPostPhase
+        ? {}
+        : { decision: 'deny', reason: '已拦截（fail-closed）：guard-secrets 执行异常。' };
+    }
+    process.stdout.write(JSON.stringify(out));
+  }
 }
 
 module.exports = {
   evaluateCommand,
+  evaluateFileAccess,
+  redactSecrets,
+  scanPreCommit,
+  handleHookEvent,
+  tokenizeShellSimple,
   DEFAULT_SECRET_PATTERNS,
 };

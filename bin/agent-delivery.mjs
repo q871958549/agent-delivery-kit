@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// 零第三方依赖统一入口 CLI（agent-delivery v1.4.0）：
+// 零第三方依赖统一入口 CLI（agent-delivery v1.5.0）：
 //   agent-delivery doctor [--repo <path>] [--json]
 //   agent-delivery init   [--target <dir>] [--profile <mcp|github|gitea|forgejo|blue-green|all>] [--force] [--json]
 //   agent-delivery risk   --base <ref> [--repo <path>] [--head HEAD] [--json]
@@ -12,6 +12,7 @@
 //   agent-delivery agy-mcp-app [targetDir] [--name <kebab>] [--title <text>] [--runtime <node|python>] [--dry-run|--apply] [--force] [--json]
 //   agent-delivery agy-sdk-harness [targetDir] [--suite-name <slug>] [--dry-run|--apply] [--force] [--json]
 //   agent-delivery agy-trajectory <transcript.jsonl> [--strict] [--json]
+//   agent-delivery agy-sandbox <run|search|slice|stats|prune> [options] [-- <cmd> [args...]]
 
 import { execFileSync, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, writeFileSync, realpathSync } from 'node:fs'
@@ -22,6 +23,7 @@ import * as agyIgnoreMod from '../scripts/antigravity-ignore.mjs'
 import * as agyLintMod from '../scripts/antigravity-lint.mjs'
 import * as agyMcpAppMod from '../scripts/antigravity-mcp-app.mjs'
 import * as agyMigrateMod from '../scripts/antigravity-migrate.mjs'
+import * as agySandboxMod from '../scripts/antigravity-sandbox.mjs'
 import * as agyScaffoldMod from '../scripts/antigravity-scaffold.mjs'
 import * as agySdkHarnessMod from '../scripts/antigravity-sdk-harness.mjs'
 import * as agyTrajectoryMod from '../scripts/antigravity-trajectory.mjs'
@@ -29,7 +31,7 @@ import * as workflowLintMod from '../scripts/workflow-lint.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-export const CLI_VERSION = '1.4.0'
+export const CLI_VERSION = '1.5.0'
 export const VALID_PROFILES = Object.freeze(['mcp', 'github', 'gitea', 'forgejo', 'blue-green', 'all'])
 
 function resolveExistingModule(candidates) {
@@ -472,6 +474,7 @@ Usage:
   agent-delivery agy-mcp-app [targetDir] [--target <dir>|--repo <dir>] [--name <kebab>] [--title <text>] [--runtime <node|python>] [--entrypoints <aux_pane,global>] [--dry-run|--apply] [--force] [--json]
   agent-delivery agy-sdk-harness [targetDir] [--target <dir>|--repo <dir>] [--suite-name <slug>] [--dry-run|--apply] [--force] [--json]
   agent-delivery agy-trajectory <transcript.jsonl> [--strict] [--idle-ttl-minutes <n>] [--large-bytes <n>] [--lookahead <n>] [--top <n>] [--retry-threshold <n>] [--max-samples <n>] [--json]
+  agent-delivery agy-sandbox <run|search|slice|stats|prune> [--dir <dir>] [--backend <auto|sqlite|jsonl>] [--threshold <bytes>] [--chunk-lines <n>] [--limit <n>] [--max-age-ms <n>] [--max-runs <n>] [--max-total-bytes <n>] [--dry-run] [--json] [-- <cmd> [args...]]
 
 Exit codes:
   0  Success (or risk autoDeployEligible=true)
@@ -1087,8 +1090,77 @@ export async function runCli(argv = process.argv.slice(2)) {
     }
     return report.exitCode
   }
+  if (subcommand === 'agy-sandbox') {
+    const subArgs = argv.slice(1)
+    if (subArgs.length === 0 || subArgs.includes('--help') || subArgs.includes('-h')) {
+      console.log(renderHelp())
+      return 0
+    }
+    const action = subArgs[0]
+    const opts = { json: false }
+    const positionals = []
+    let cmdArgs = null
+    for (let i = 1; i < subArgs.length; i += 1) {
+      const arg = subArgs[i]
+      if (arg === '--') {
+        cmdArgs = subArgs.slice(i + 1)
+        break
+      }
+      if (arg === '--json') {
+        opts.json = true
+      } else if (arg === '--dry-run') {
+        opts.dryRun = true
+      } else if ((arg === '--dir' || arg === '--sandbox-dir') && subArgs[i + 1] !== undefined) {
+        opts.sandboxDir = subArgs[++i]
+      } else if (arg === '--backend' && subArgs[i + 1] !== undefined) {
+        opts.backend = subArgs[++i]
+      } else if (arg === '--threshold' && subArgs[i + 1] !== undefined) {
+        opts.thresholdBytes = Number(subArgs[++i])
+      } else if (arg === '--chunk-lines' && subArgs[i + 1] !== undefined) {
+        opts.chunkLines = Number(subArgs[++i])
+      } else if (arg === '--limit' && subArgs[i + 1] !== undefined) {
+        opts.limit = Number(subArgs[++i])
+      } else if (arg === '--max-age-ms' && subArgs[i + 1] !== undefined) {
+        opts.maxAgeMs = Number(subArgs[++i])
+      } else if (arg === '--max-runs' && subArgs[i + 1] !== undefined) {
+        opts.maxRuns = Number(subArgs[++i])
+      } else if (arg === '--max-total-bytes' && subArgs[i + 1] !== undefined) {
+        opts.maxTotalBytes = Number(subArgs[++i])
+      } else if (arg.startsWith('--')) {
+        throw new Error(`agy-sandbox 未知或缺少参数值的选项: ${arg}`)
+      } else {
+        positionals.push(arg)
+      }
+    }
+    let result
+    if (action === 'run') {
+      const target = cmdArgs && cmdArgs.length > 0 ? cmdArgs : positionals
+      result = agySandboxMod.runSandboxedCommand(target, opts)
+      if (!opts.json) {
+        if (result.sandboxed) {
+          process.stdout.write(`${result.summary}\n`)
+        } else {
+          if (result.stdout) process.stdout.write(result.stdout)
+          if (result.stderr) process.stderr.write(result.stderr)
+        }
+        return result.exitCode === null ? 1 : result.exitCode
+      }
+    } else if (action === 'search') {
+      result = agySandboxMod.searchSandbox(positionals[0], positionals.slice(1).join(' '), opts)
+    } else if (action === 'slice') {
+      result = agySandboxMod.sliceSandbox(positionals[0], Number(positionals[1]), Number(positionals[2]), opts)
+    } else if (action === 'stats') {
+      result = agySandboxMod.statsSandbox(opts)
+    } else if (action === 'prune') {
+      result = agySandboxMod.pruneSandbox(opts)
+    } else {
+      throw new Error(`agy-sandbox 未知操作: ${action}（可用: run, search, slice, stats, prune）`)
+    }
+    console.log(JSON.stringify(result, null, 2))
+    return 0
+  }
   if (!['doctor', 'init', 'risk'].includes(subcommand)) {
-    throw new Error(`未知子命令: ${subcommand}（可用: doctor, init, risk, clients, antigravity-ignore, workflow-lint, agy-lint, agy-doctor, agy-scaffold, agy-migrate, agy-mcp-app, agy-sdk-harness, agy-trajectory）`)
+    throw new Error(`未知子命令: ${subcommand}（可用: doctor, init, risk, clients, antigravity-ignore, workflow-lint, agy-lint, agy-doctor, agy-scaffold, agy-migrate, agy-mcp-app, agy-sdk-harness, agy-trajectory, agy-sandbox）`)
   }
 
   let repoRoot = process.cwd()

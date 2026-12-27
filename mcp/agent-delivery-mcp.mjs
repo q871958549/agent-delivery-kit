@@ -15,9 +15,11 @@
 //   - open_delivery_cockpit (SEP-1865 MCP App entrypoint: aux_pane / global)
 //   - cockpit_refresh_audit (app-only refresh tool)
 //   - audit_conversation_trajectory (read-only streaming JSONL KV-cache & loop forensics)
+//   - query_sandboxed_output (read-only search/slice/stats over sandboxed CLI output)
 
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
@@ -33,7 +35,7 @@ function resolveExistingModule(candidates) {
   throw new Error(`无法定位依赖模块，已尝试: ${candidates.join(', ')}`)
 }
 
-const [efMod, infraMod, preAckMod, batchTrainMod, budgetMod, hygieneMod, ignoreMod, agyLintMod, agyMigrateMod, agyDoctorMod, agyTrajectoryMod] = await Promise.all([
+const [efMod, infraMod, preAckMod, batchTrainMod, budgetMod, hygieneMod, ignoreMod, agyLintMod, agyMigrateMod, agyDoctorMod, agyTrajectoryMod, agySandboxMod] = await Promise.all([
   import(
     resolveExistingModule([
       './classify-ef-migrations.mjs',
@@ -100,11 +102,17 @@ const [efMod, infraMod, preAckMod, batchTrainMod, budgetMod, hygieneMod, ignoreM
       '../scripts/antigravity-trajectory.mjs',
     ])
   ),
+  import(
+    resolveExistingModule([
+      './antigravity-sandbox.mjs',
+      '../scripts/antigravity-sandbox.mjs',
+    ])
+  ),
 ])
 
 export const SERVER_INFO = {
   name: 'agent-delivery-mcp',
-  version: '1.4.0',
+  version: '1.5.0',
 }
 
 export const PROTOCOL_VERSION = '2024-11-05'
@@ -175,6 +183,7 @@ export const RESOURCES = [
     _meta: {
       ui: {
         prefersBorder: false,
+        csp: { connectDomains: [], resourceDomains: [] },
       },
     },
   },
@@ -328,6 +337,12 @@ export const TOOLS = [
         hmacKeyFile: {
           type: 'string',
           description: 'Path to file containing the verification HMAC key (or use HAN_PREACK_HMAC_KEY_FILE / HAN_PREACK_HMAC_KEY env vars).',
+        },
+        allowedRoot: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 4096,
+          description: 'Optional allowed directory root confining ticketPath and hmacKeyFile after realpath resolution (defaults to AGENT_DELIVERY_PREACK_ROOT or cwd).',
         },
         requireSignature: {
           type: 'boolean',
@@ -603,6 +618,60 @@ export const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'query_sandboxed_output',
+    title: 'Query Sandboxed Output',
+    description:
+      'Read-only search, exact line slicing, and stats lookup over command outputs indexed by agy-sandbox (node:sqlite FTS5 with pure-JS JSONL BM25 fallback).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          description: 'Operation mode: "search", "slice", or "stats".',
+        },
+        runId: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 128,
+          description: 'Sandbox run identifier (required for search and slice).',
+        },
+        query: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 512,
+          description: 'Search query text (required for search).',
+        },
+        startLine: {
+          type: 'integer',
+          minimum: 1,
+          description: '1-based start line (required for slice).',
+        },
+        endLine: {
+          type: 'integer',
+          minimum: 1,
+          description: '1-based inclusive end line (required for slice).',
+        },
+        limit: {
+          type: 'integer',
+          minimum: 1,
+          description: 'Maximum search matches or stats runs returned.',
+        },
+        sandboxDir: {
+          type: 'string',
+          minLength: 1,
+          maxLength: 4096,
+          description: 'Optional sandbox storage directory (defaults to AGENT_DELIVERY_SANDBOX_DIR or OS temp dir).',
+        },
+        backend: {
+          type: 'string',
+          description: 'Optional backend filter: "auto", "sqlite", or "jsonl".',
+        },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
 ]
 
 const MAX_ECHO_LEN = 256
@@ -748,6 +817,71 @@ function requireRepoRoot(args) {
   return absRoot
 }
 
+function readContainedJsonObjectFile(absRoot, relOrAbsPath, label) {
+  const realRoot = realpathSync(absRoot)
+  const target = path.resolve(absRoot, relOrAbsPath)
+  const lst = lstatSync(target)
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new Error(`${label} 必须为非符号链接常规文件: ${truncateEcho(target)}`)
+  }
+  const realTarget = realpathSync(target)
+  if (!isInsideDir(realRoot, realTarget)) {
+    throw new Error(`${label} 越出仓库允许范围: ${truncateEcho(target)}`)
+  }
+  return readJsonObjectFile(realTarget, label)
+}
+
+function getDefaultTrajectoryRoots() {
+  const roots = []
+  const envRoots = String(process.env.AGENT_DELIVERY_TRAJECTORY_ROOTS || '').trim()
+  if (envRoots) {
+    for (const part of envRoots.split(path.delimiter)) {
+      if (part.trim()) roots.push(path.resolve(part.trim()))
+    }
+  }
+  const home = os.homedir()
+  if (home) {
+    roots.push(path.join(home, '.gemini', 'antigravity', 'brain'))
+    roots.push(path.join(home, '.orca', 'brain'))
+  }
+  return roots
+}
+
+function resolveContainedRegularFile(rawPath, { label, allowedRoots, maxBytes = 1024 * 1024 }) {
+  const absPath = path.resolve(rawPath)
+  let lst
+  try {
+    lst = lstatSync(absPath)
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      throw new Error(`${label} 不存在: ${truncateEcho(absPath)}`)
+    }
+    throw makeRpcValidationError(`无法访问 ${label}: ${truncateEcho(err?.code || err?.message || err)}`)
+  }
+  if (lst.isSymbolicLink()) {
+    throw makeRpcValidationError(`${label} 拒绝符号链接: ${truncateEcho(absPath)}`)
+  }
+  if (!lst.isFile()) {
+    throw makeRpcValidationError(`${label} 必须为常规文件: ${truncateEcho(absPath)}`)
+  }
+  if (typeof maxBytes === 'number' && lst.size > maxBytes) {
+    throw makeRpcValidationError(`${label} 超过大小上限 (${maxBytes} bytes): ${truncateEcho(absPath)}`)
+  }
+  const realFile = realpathSync(absPath)
+  const inside = allowedRoots.some((root) => {
+    try {
+      const realRoot = realpathSync(path.resolve(root))
+      return statSync(realRoot).isDirectory() && isInsideDir(realRoot, realFile)
+    } catch {
+      return false
+    }
+  })
+  if (!inside) {
+    throw makeRpcValidationError(`${label} 越出允许根目录范围: ${truncateEcho(absPath)}`)
+  }
+  return realFile
+}
+
 function resolveCommitSha(repoRoot, ref) {
   const trimmed = String(ref ?? '').trim()
   if (!trimmed) {
@@ -759,7 +893,7 @@ function resolveCommitSha(repoRoot, ref) {
   if (trimmed.startsWith('-')) {
     throw new Error(`非法 Git ref: ${truncateEcho(trimmed)}`)
   }
-  return execFileSync('git', ['rev-parse', '--verify', `${trimmed}^{commit}`], {
+  return execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `${trimmed}^{commit}`], {
     cwd: repoRoot,
     encoding: 'utf8',
     timeout: 10000,
@@ -1138,11 +1272,23 @@ function renderGovernanceGuideMarkdown(repoRoot = process.cwd()) {
 
 function readCockpitHtml() {
   const overridePath = String(process.env.AGENT_DELIVERY_COCKPIT_HTML ?? '').trim()
+  const assetsDir = path.dirname(COCKPIT_HTML_PATH)
   const targetPath = overridePath ? path.resolve(overridePath) : COCKPIT_HTML_PATH
   if (!existsSync(targetPath)) {
     throw new Error(`MCP App HTML asset missing: ${targetPath}`)
   }
-  const html = readFileSync(targetPath, 'utf8')
+  const lst = lstatSync(targetPath)
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    throw new Error(`MCP App HTML asset must be a regular non-symlink file: ${targetPath}`)
+  }
+  const realTarget = realpathSync(targetPath)
+  if (overridePath && process.env.AGENT_DELIVERY_ALLOW_EXTERNAL_HTML !== '1') {
+    const realAssets = realpathSync(assetsDir)
+    if (!isInsideDir(realAssets, realTarget)) {
+      throw new Error(`AGENT_DELIVERY_COCKPIT_HTML must reside inside mcp/assets/: ${targetPath}`)
+    }
+  }
+  const html = readFileSync(realTarget, 'utf8')
   if (!html.trim()) {
     throw new Error(`MCP App HTML asset is empty: ${targetPath}`)
   }
@@ -1207,7 +1353,7 @@ export function runTool(name, args = {}) {
     const absRoot = requireRepoRoot(args)
     const baselinePath = path.join(absRoot, 'scripts/agent-context-budget-baseline.json')
     const baseline = existsSync(baselinePath)
-      ? readJsonObjectFile(baselinePath, 'agent-context-budget baseline')
+      ? readContainedJsonObjectFile(absRoot, 'scripts/agent-context-budget-baseline.json', 'agent-context-budget baseline')
       : {
           schemaVersion: 1,
           caps: budgetMod.DEFAULT_CAPS,
@@ -1238,7 +1384,7 @@ export function runTool(name, args = {}) {
     const absRoot = requireRepoRoot(args)
     const baselinePath = path.join(absRoot, 'scripts/repo-hygiene-baseline.json')
     const baseline = existsSync(baselinePath)
-      ? readJsonObjectFile(baselinePath, 'repo-hygiene baseline')
+      ? readContainedJsonObjectFile(absRoot, 'scripts/repo-hygiene-baseline.json', 'repo-hygiene baseline')
       : {
           schemaVersion: 1,
           docsRootLegacyAdhoc: [],
@@ -1321,15 +1467,49 @@ export function runTool(name, args = {}) {
     if (hmacKeyFile && (hmacKeyFile.includes('\0') || hmacKeyFile.length > MAX_PATH_LEN)) {
       throw makeRpcValidationError('参数 hmacKeyFile 非法')
     }
+    let allowedRoots
+    if (args?.allowedRoot !== undefined) {
+      const rawAllowed = String(args.allowedRoot).trim()
+      if (!rawAllowed || rawAllowed.includes('\0') || rawAllowed.length > MAX_PATH_LEN) {
+        throw makeRpcValidationError('参数 allowedRoot 非法')
+      }
+      allowedRoots = [path.resolve(rawAllowed)]
+    } else if (String(process.env.AGENT_DELIVERY_PREACK_ROOT || '').trim()) {
+      allowedRoots = String(process.env.AGENT_DELIVERY_PREACK_ROOT)
+        .split(path.delimiter)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .map((s) => path.resolve(s))
+    } else {
+      allowedRoots = [process.cwd()]
+    }
     const absTicket = path.resolve(rawTicket)
-    if (existsSync(absTicket) && !statSync(absTicket).isFile()) {
-      throw makeRpcValidationError(`ticketPath 必须为常规文件: ${truncateEcho(absTicket)}`)
+    if (existsSync(absTicket)) {
+      resolveContainedRegularFile(absTicket, {
+        label: 'ticketPath',
+        allowedRoots,
+        maxBytes: 1024 * 1024,
+      })
+    }
+    let resolvedKeyFile = ''
+    if (hmacKeyFile) {
+      const absKey = path.resolve(hmacKeyFile)
+      if (existsSync(absKey)) {
+        resolvedKeyFile = resolveContainedRegularFile(absKey, {
+          label: 'hmacKeyFile',
+          allowedRoots,
+          maxBytes: 64 * 1024,
+        })
+      } else {
+        resolvedKeyFile = absKey
+      }
     }
     return preAckMod.verifyPreAckTicket(absTicket, {
       expectedSha: typeof args?.expectedSha === 'string' ? args.expectedSha.trim() : '',
       requiredInfraFiles: args?.requiredInfraFiles ?? [],
       requiredMigrationFiles: args?.requiredMigrationFiles ?? [],
-      hmacKeyFile: hmacKeyFile ? path.resolve(hmacKeyFile) : '',
+      hmacKeyFile: resolvedKeyFile,
+      allowedRoots,
       requireSignature: args?.requireSignature === true,
     })
   }
@@ -1387,6 +1567,56 @@ export function runTool(name, args = {}) {
     })
   }
 
+  if (name === 'query_sandboxed_output') {
+    const action = String(args?.action ?? '').trim().toLowerCase()
+    const sandboxOpts = {}
+    if (typeof args?.sandboxDir === 'string' && args.sandboxDir.trim()) {
+      sandboxOpts.sandboxDir = path.resolve(args.sandboxDir.trim())
+    }
+    if (typeof args?.backend === 'string' && args.backend.trim()) {
+      const b = args.backend.trim().toLowerCase()
+      if (!['auto', 'sqlite', 'jsonl'].includes(b)) {
+        throw makeRpcValidationError(`参数 backend 必须为 auto | sqlite | jsonl，收到: ${truncateEcho(b)}`)
+      }
+      sandboxOpts.backend = b
+    }
+    if (args?.limit !== undefined) {
+      sandboxOpts.limit = args.limit
+    }
+    if (action === 'stats') {
+      return agySandboxMod.statsSandbox(sandboxOpts)
+    }
+    if (action === 'search') {
+      if (typeof args?.runId !== 'string' || !args.runId.trim()) {
+        throw makeRpcValidationError('action=search 缺少必填参数 runId')
+      }
+      if (typeof args?.query !== 'string' || !args.query.trim()) {
+        throw makeRpcValidationError('action=search 缺少必填参数 query')
+      }
+      try {
+        return agySandboxMod.searchSandbox(args.runId.trim(), args.query, sandboxOpts)
+      } catch (err) {
+        if (err?.code === 'EINVAL') throw makeRpcValidationError(String(err.message))
+        throw err
+      }
+    }
+    if (action === 'slice') {
+      if (typeof args?.runId !== 'string' || !args.runId.trim()) {
+        throw makeRpcValidationError('action=slice 缺少必填参数 runId')
+      }
+      if (!Number.isInteger(args?.startLine) || !Number.isInteger(args?.endLine)) {
+        throw makeRpcValidationError('action=slice 需要整数 startLine 与 endLine')
+      }
+      try {
+        return agySandboxMod.sliceSandbox(args.runId.trim(), args.startLine, args.endLine, sandboxOpts)
+      } catch (err) {
+        if (err?.code === 'EINVAL') throw makeRpcValidationError(String(err.message))
+        throw err
+      }
+    }
+    throw makeRpcValidationError(`参数 action 必须为 search | slice | stats，收到: ${truncateEcho(action)}`)
+  }
+
   const err = new Error(`未知工具: ${name}`)
   err.rpcCode = -32601
   throw err
@@ -1418,6 +1648,12 @@ async function runAuditTrajectoryTool(args = {}) {
     }
     throw new Error(`无法访问轨迹文件: ${truncateEcho(err?.code || err?.message || err)}`)
   }
+  if (lst.isSymbolicLink()) {
+    throw makeRpcValidationError(`transcriptPath 拒绝符号链接: ${truncateEcho(absPath)}`)
+  }
+  if (!lst.isFile()) {
+    throw makeRpcValidationError(`transcriptPath 必须为常规文件: ${truncateEcho(absPath)}`)
+  }
   let realFile
   let fileStat
   try {
@@ -1432,6 +1668,7 @@ async function runAuditTrajectoryTool(args = {}) {
   if (path.extname(realFile).toLowerCase() !== '.jsonl') {
     throw makeRpcValidationError('transcriptPath 实际目标必须为 .jsonl 文件')
   }
+  let allowedRoots
   if (args.allowedRoot !== undefined) {
     const rawRoot = String(args.allowedRoot).trim()
     if (!rawRoot || rawRoot.includes('\0') || rawRoot.length > MAX_PATH_LEN) {
@@ -1448,11 +1685,21 @@ async function runAuditTrajectoryTool(args = {}) {
     if (!rootStat.isDirectory()) {
       throw makeRpcValidationError('参数 allowedRoot 必须为目录')
     }
-    if (!isInsideDir(realAllowed, realFile)) {
-      throw makeRpcValidationError('transcriptPath 越出 allowedRoot 允许范围')
-    }
+    allowedRoots = [realAllowed]
+  } else {
+    allowedRoots = getDefaultTrajectoryRoots()
   }
-  void lst
+  const insideAllowed = allowedRoots.some((root) => {
+    try {
+      const realRoot = realpathSync(path.resolve(root))
+      return statSync(realRoot).isDirectory() && isInsideDir(realRoot, realFile)
+    } catch {
+      return false
+    }
+  })
+  if (!insideAllowed) {
+    throw makeRpcValidationError('transcriptPath 越出 allowedRoot 允许范围')
+  }
   const opts = {
     strict: args.strict === true,
   }
@@ -1548,7 +1795,7 @@ export async function handleRpcMessage(msg) {
               uri: COCKPIT_RESOURCE_URI,
               mimeType: MCP_APP_MIME_TYPE,
               text: readCockpitHtml(),
-              _meta: { ui: { prefersBorder: false } },
+              _meta: { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } } },
             },
           ],
         })

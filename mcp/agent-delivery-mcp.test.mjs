@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -60,7 +60,7 @@ function setupTempGitRepo() {
 test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规范', async () => {
   const initResp = await handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(initResp.result.protocolVersion, PROTOCOL_VERSION)
-  assert.equal(initResp.result.serverInfo.version, '1.4.0')
+  assert.equal(initResp.result.serverInfo.version, '1.5.0')
   assert.deepEqual(initResp.result.serverInfo, SERVER_INFO)
   assert.deepEqual(initResp.result.capabilities, { tools: {}, resources: {} })
 
@@ -90,7 +90,7 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
 
   const listResp = await handleRpcMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
   assert.equal(listResp.result.tools.length, TOOLS.length)
-  assert.equal(listResp.result.tools.length, 13)
+  assert.equal(listResp.result.tools.length, 14)
   assert.ok(listResp.result.tools.some((t) => t.name === 'plan_speculative_merge_train'))
   assert.ok(listResp.result.tools.some((t) => t.name === 'lint_antigravity_customizations'))
   assert.ok(listResp.result.tools.some((t) => t.name === 'plan_antigravity_migration'))
@@ -98,6 +98,7 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
   assert.ok(listResp.result.tools.some((t) => t.name === 'open_delivery_cockpit'))
   assert.ok(listResp.result.tools.some((t) => t.name === 'cockpit_refresh_audit'))
   assert.ok(listResp.result.tools.some((t) => t.name === 'audit_conversation_trajectory'))
+  assert.ok(listResp.result.tools.some((t) => t.name === 'query_sandboxed_output'))
   assert.deepEqual(
     listResp.result.tools.map((t) => t.name),
     TOOLS.map((t) => t.name),
@@ -174,6 +175,7 @@ test('MCP 六个工具端到端执行（预算/卫生/迁移/基建/综合风险
       expectedSha: headSha,
       requiredInfraFiles: ['Dockerfile'],
       hmacKeyFile,
+      allowedRoot: preAckDir,
       requireSignature: true,
     })
     assert.equal(verified.valid, true)
@@ -188,6 +190,7 @@ test('MCP 六个工具端到端执行（预算/卫生/迁移/基建/综合风险
       ticketPath: tamperedPath,
       expectedSha: headSha,
       hmacKeyFile,
+      allowedRoot: preAckDir,
       requireSignature: true,
     })
     assert.equal(failVerify.valid, false)
@@ -855,6 +858,143 @@ test('v1.4.0 audit_conversation_trajectory 与红队边界回归', async () => {
     assert.equal(overLine.status, 0, overLine.stderr)
     const errObj = JSON.parse(overLine.stdout.trim())
     assert.equal(errObj.error.code, -32600)
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true })
+    rmSync(outsideDir, { recursive: true, force: true })
+  }
+})
+
+test('v1.5.0 query_sandboxed_output, CSP/cockpit hardening, and symlink/root guards', async () => {
+  const sandboxMod = await import('../scripts/antigravity-sandbox.mjs')
+  const tmpDir = mkdtempSync(path.join(tmpdir(), 'mcp-v150-'))
+  const outsideDir = mkdtempSync(path.join(tmpdir(), 'mcp-v150-out-'))
+  const sandboxDir = path.join(tmpDir, 'sandbox')
+  try {
+    // 1. query_sandboxed_output: search, slice, stats
+    const payload = Array.from({ length: 120 }, (_, i) => `line ${i + 1}: token_${i === 75 ? 'needle_v150' : 'filler'} ${'x'.repeat(160)}`).join('\n')
+    const runRes = sandboxMod.runSandboxedCommand(
+      [process.execPath, '-e', `process.stdout.write(${JSON.stringify(payload)})`],
+      { sandboxDir, backend: 'jsonl', thresholdBytes: 1024, chunkLines: 40 },
+    )
+    assert.equal(runRes.sandboxed, true)
+
+    const statsResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'query_sandboxed_output', arguments: { action: 'stats', sandboxDir, backend: 'jsonl' } },
+    })
+    assert.equal(statsResp.result.isError, false)
+    const statsJson = JSON.parse(statsResp.result.content[0].text)
+    assert.equal(statsJson.runCount, 1)
+
+    const searchResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'query_sandboxed_output', arguments: { action: 'search', runId: runRes.runId, query: 'needle_v150', sandboxDir } },
+    })
+    assert.equal(searchResp.result.isError, false)
+    const searchJson = JSON.parse(searchResp.result.content[0].text)
+    assert.equal(searchJson.totalMatches, 1)
+    assert.ok(searchJson.matches[0].matchedLines.includes(76))
+
+    const sliceResp = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'query_sandboxed_output', arguments: { action: 'slice', runId: runRes.runId, startLine: 75, endLine: 77, sandboxDir } },
+    })
+    assert.equal(sliceResp.result.isError, false)
+    const sliceJson = JSON.parse(sliceResp.result.content[0].text)
+    assert.equal(sliceJson.lineCount, 3)
+    assert.match(sliceJson.content, /needle_v150/)
+
+    // 2. Cockpit CSP metadata & HTML hardening + external override rejection
+    const cockpitRes = RESOURCES.find((r) => r.uri === COCKPIT_RESOURCE_URI)
+    assert.deepEqual(cockpitRes._meta.ui.csp, { connectDomains: [], resourceDomains: [] })
+
+    const readCockpit = await handleRpcMessage({ jsonrpc: '2.0', id: 4, method: 'resources/read', params: { uri: COCKPIT_RESOURCE_URI } })
+    assert.deepEqual(readCockpit.result.contents[0]._meta.ui.csp, { connectDomains: [], resourceDomains: [] })
+    const html = readCockpit.result.contents[0].text
+    assert.match(html, /http-equiv="Content-Security-Policy"/)
+    assert.match(html, /ALLOWED_CSS_VAR_RE/)
+    assert.match(html, /isSafeWorkspaceFileUri/)
+    assert.match(html, /sanitizeSingleLine/)
+    assert.match(html, /event\.origin !== state\.hostOrigin/)
+    const scriptMatch = html.match(/<script>([\s\S]*?)<\/script>/)
+    assert.ok(scriptMatch, 'cockpit inline script should exist')
+    assert.doesNotThrow(() => new Function(scriptMatch[1]))
+
+    const externalHtml = path.join(outsideDir, 'evil.html')
+    writeFileSync(externalHtml, '<html><body>evil</body></html>', 'utf8')
+    const origOverride = process.env.AGENT_DELIVERY_COCKPIT_HTML
+    try {
+      process.env.AGENT_DELIVERY_COCKPIT_HTML = externalHtml
+      const blockedRead = await handleRpcMessage({ jsonrpc: '2.0', id: 5, method: 'resources/read', params: { uri: COCKPIT_RESOURCE_URI } })
+      assert.ok(blockedRead.error)
+      assert.equal(blockedRead.error.code, -32603)
+    } finally {
+      if (origOverride === undefined) delete process.env.AGENT_DELIVERY_COCKPIT_HTML
+      else process.env.AGENT_DELIVERY_COCKPIT_HTML = origOverride
+    }
+
+    // 3. audit_conversation_trajectory rejects symlinks and outside-default-brain paths
+    const realLog = path.join(tmpDir, 't.jsonl')
+    writeFileSync(realLog, '{"type":"user","timestamp":"2026-01-01T00:00:00Z"}\n', 'utf8')
+    const defaultBlocked = await handleRpcMessage({
+      jsonrpc: '2.0',
+      id: 6,
+      method: 'tools/call',
+      params: { name: 'audit_conversation_trajectory', arguments: { transcriptPath: realLog } },
+    })
+    assert.equal(defaultBlocked.error?.code, -32602)
+
+    if (process.platform !== 'win32') {
+      const symLog = path.join(tmpDir, 'sym.jsonl')
+      symlinkSync(realLog, symLog)
+      const symBlocked = await handleRpcMessage({
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'tools/call',
+        params: { name: 'audit_conversation_trajectory', arguments: { transcriptPath: symLog, allowedRoot: tmpDir } },
+      })
+      assert.equal(symBlocked.error?.code, -32602)
+
+      // 4. check_agent_context_budget rejects symlink baseline JSON
+      const repoDir = path.join(tmpDir, 'repo')
+      mkdirSync(path.join(repoDir, 'scripts'), { recursive: true })
+      const outsideBaseline = path.join(outsideDir, 'baseline.json')
+      writeFileSync(outsideBaseline, '{}', 'utf8')
+      symlinkSync(outsideBaseline, path.join(repoDir, 'scripts/agent-context-budget-baseline.json'))
+      const baseBlocked = await handleRpcMessage({
+        jsonrpc: '2.0',
+        id: 8,
+        method: 'tools/call',
+        params: { name: 'check_agent_context_budget', arguments: { repoRoot: repoDir } },
+      })
+      assert.equal(baseBlocked.result?.isError, true)
+
+      // 5. verify_pre_ack_ticket rejects symlink & out-of-root paths
+      const outsideTicket = path.join(outsideDir, 'ticket.json')
+      writeFileSync(outsideTicket, '{}', 'utf8')
+      const rootBlocked = await handleRpcMessage({
+        jsonrpc: '2.0',
+        id: 9,
+        method: 'tools/call',
+        params: { name: 'verify_pre_ack_ticket', arguments: { ticketPath: outsideTicket, allowedRoot: tmpDir } },
+      })
+      assert.equal(rootBlocked.error?.code, -32602)
+      const symTicket = path.join(tmpDir, 'ticket.json')
+      symlinkSync(outsideTicket, symTicket)
+      const symTicketBlocked = await handleRpcMessage({
+        jsonrpc: '2.0',
+        id: 10,
+        method: 'tools/call',
+        params: { name: 'verify_pre_ack_ticket', arguments: { ticketPath: symTicket, allowedRoot: tmpDir } },
+      })
+      assert.equal(symTicketBlocked.error?.code, -32602)
+    }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
     rmSync(outsideDir, { recursive: true, force: true })

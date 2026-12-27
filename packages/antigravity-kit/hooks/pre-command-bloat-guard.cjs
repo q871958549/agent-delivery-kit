@@ -8,7 +8,7 @@
  *     若启用 commandSlimming 则自动包裹 slim-run.cjs 截断归档；否则一次性劝导，重试秒放行；
  *   - Rule B（>=120k tokens）：180 秒内连续 >=8 次（elevated/critical 水位收紧至 elevatedBurstThreshold）run_command
  *     一次性劝导改走精准校验或子代理，重试秒放行；
- *   - 100% fail-open。
+ *   - 仅作上下文卫生提醒，非安全边界（Non-security context-hygiene reminder; 100% fail-open）。
  */
 const fs = require('node:fs');
 const path = require('node:path');
@@ -74,25 +74,112 @@ function stripQuotedAndFdRedirects(cmdLine) {
     .replace(/\b[0-9]*>\s*\/dev\/null\b/gi, ' ');
 }
 
+function splitShellSegments(cmdLine) {
+  const src = String(cmdLine || '').replace(/\\\r?\n/g, '');
+  const segments = [];
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      if (quote === '"' && ch === '\\' && i + 1 < src.length) {
+        cur += ch + src[i + 1];
+        i += 1;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\\' && i + 1 < src.length) {
+      cur += ch + src[i + 1];
+      i += 1;
+      continue;
+    }
+    if (ch === '#' && (cur.length === 0 || /\s$/.test(cur))) {
+      while (i < src.length && src[i] !== '\n' && src[i] !== '\r') i += 1;
+      if (cur.trim()) {
+        segments.push({ text: cur.trim(), sep: '\n' });
+        cur = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if (ch === '\r' || ch === '\n' || ch === ';') {
+      if (cur.trim()) {
+        segments.push({ text: cur.trim(), sep: ch });
+        cur = '';
+      }
+      continue;
+    }
+    if ((ch === '&' && src[i + 1] === '&') || (ch === '|' && src[i + 1] === '|')) {
+      if (cur.trim()) {
+        segments.push({ text: cur.trim(), sep: src.slice(i, i + 2) });
+        cur = '';
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '|') {
+      if (cur.trim()) {
+        segments.push({ text: cur.trim(), sep: '|' });
+        cur = '';
+      }
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) segments.push({ text: cur.trim(), sep: '' });
+  return segments;
+}
+
+function stripEnvPrefix(segText) {
+  return String(segText || '').replace(/^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"(?:\\.|[^"\\])*"|'[^']*'|\S*)\s+)+/, '').trim();
+}
+
+function segmentHasBoundedModifier(cleanedSeg, nextCleanedSeg, sep) {
+  if (
+    /(?:^|\s)(?:-Head|-Tail|-TotalCount|-First|-Last|--max-count\b|--stat\b|--shortstat\b|--name-only\b|--name-status\b|--oneline\s+-n\b|-[0-9]+\b)/i.test(
+      cleanedSeg
+    ) ||
+    /(?:\b(?:git\s+log|head|tail|journalctl)\b[^;&|]*\s-n(?:\s+\d+|\d+)\b)/i.test(cleanedSeg) ||
+    /(?:>|Out-File\b)/i.test(cleanedSeg)
+  ) {
+    return true;
+  }
+  if (
+    sep === '|' &&
+    nextCleanedSeg &&
+    /^(?:Select-Object|Select-String|head\b|tail\b|findstr\b|Measure-Object|wc\b)/i.test(nextCleanedSeg)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isUnboundedDumpCommand(cmdLine) {
   const raw = String(cmdLine || '').trim();
   if (!raw) return false;
-  const cleaned = stripQuotedAndFdRedirects(raw);
-  const hasBoundedModifier =
-    /(?:^|\s)(?:-Head|-Tail|-TotalCount|-First|-Last|--max-count\b|--stat\b|--shortstat\b|--name-only\b|--name-status\b|--oneline\s+-n\b|-[0-9]+\b)/i.test(
-      cleaned
-    ) ||
-    /(?:\b(?:git\s+log|head|tail|journalctl)\b[^;&|]*\s-n(?:\s+\d+|\d+)\b)/i.test(cleaned) ||
-    /(?:\|\s*(?:Select-Object|Select-String|head\b|tail\b|findstr\b|Measure-Object|wc\b)|(?:>|Out-File))/i.test(
-      cleaned
-    );
-  if (hasBoundedModifier) return false;
-
-  if (/(?:^|[;&|]\s*)(?:Get-Content|gc|cat|type)\s+/i.test(cleaned)) {
-    return true;
-  }
-  if (/\bgit\b[^;&|]*\b(?:diff|log)\b/i.test(cleaned)) {
-    return true;
+  const segments = splitShellSegments(raw);
+  for (let i = 0; i < segments.length; i += 1) {
+    const segBody = stripEnvPrefix(segments[i].text);
+    const cleaned = stripQuotedAndFdRedirects(segBody).trim();
+    if (!cleaned) continue;
+    const isDump =
+      /^(?:Get-Content|gc|cat|type)\s+/i.test(cleaned) ||
+      /^(?:env\s+)?git\b[^;&|]*\b(?:diff|log)\b/i.test(cleaned);
+    if (!isDump) continue;
+    const nextCleaned =
+      i + 1 < segments.length
+        ? stripQuotedAndFdRedirects(stripEnvPrefix(segments[i + 1].text)).trim()
+        : '';
+    if (!segmentHasBoundedModifier(cleaned, nextCleaned, segments[i].sep)) {
+      return true;
+    }
   }
   return false;
 }

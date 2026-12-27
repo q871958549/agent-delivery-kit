@@ -4,6 +4,7 @@ import { join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const ZERO_SHA_RE = /^0+$/
+const SHA40_RE = /^[a-f0-9]{40}$/i
 const MIGRATION_ROOT = (
   process.env.EF_MIGRATION_ROOT ||
   'src/Acme.EntityFrameworkCore/Migrations'
@@ -1260,11 +1261,16 @@ function runGit(repoRoot, args) {
  * Classify migrations between two git commits in `repoRoot`.
  */
 export function classifyGitRangeMigrations({ repoRoot, baseSha, headSha }) {
+  const normBase = String(baseSha ?? '').trim()
+  const normHead = String(headSha ?? '').trim()
+  if (!SHA40_RE.test(normBase) || !SHA40_RE.test(normHead)) {
+    throw new Error(`classifyGitRangeMigrations 要求 40 位提交 SHA（base=${normBase || '<空>'}, head=${normHead || '<空>'}）`)
+  }
   const diffRaw = runGit(repoRoot, [
     'diff',
     '--name-status',
     '--no-renames',
-    `${baseSha}..${headSha}`,
+    `${normBase}..${normHead}`,
     '--',
     'src/*/Migrations/*',
   ])
@@ -1588,6 +1594,9 @@ export function runCli(argv = process.argv.slice(2)) {
   }
 
   if (checkHistory) {
+    if (base.startsWith('-') || head.startsWith('-')) {
+      throw new Error('拒绝以 "-" 开头的 --base 或 --head 参数')
+    }
     let baseRef = base
     if (!baseRef || ZERO_SHA_RE.test(baseRef)) {
       baseRef = `${head}~1`
@@ -1617,19 +1626,26 @@ export function runCli(argv = process.argv.slice(2)) {
       { status: 'A', path: fileInput, content },
     ])
   } else {
+    if (base.startsWith('-') || head.startsWith('-')) {
+      throw new Error('拒绝以 "-" 开头的 --base 或 --head 参数')
+    }
+    const resolvedHead = runGit(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${head}^{commit}`]).trim()
+    let resolvedBase = ''
     if (!base || ZERO_SHA_RE.test(base)) {
       // Fallback to HEAD~1 when workflow_dispatch or initial push has empty/zero before SHA
       try {
-        base = runGit(repoRoot, ['rev-parse', `${head}~1`]).trim()
+        resolvedBase = runGit(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${resolvedHead}~1^{commit}`]).trim()
       } catch {
         report = classifyMigrationDiffEntries([])
       }
+    } else {
+      resolvedBase = runGit(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`]).trim()
     }
     if (!report) {
       report = classifyGitRangeMigrations({
         repoRoot,
-        baseSha: base,
-        headSha: head,
+        baseSha: resolvedBase,
+        headSha: resolvedHead,
       })
     }
   }

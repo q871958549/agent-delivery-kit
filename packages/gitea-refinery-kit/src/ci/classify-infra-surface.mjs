@@ -446,16 +446,24 @@ function runGit(repoRoot, args) {
   })
 }
 
+const SHA40_RE = /^[a-f0-9]{40}$/i
+
 /**
  * 评估 git 提交区间 `baseSha..headSha` 内的发布基础设施变更分级。
  * @param {{ repoRoot: string, baseSha: string, headSha: string }} options
  */
 export function classifyGitRangeInfra({ repoRoot, baseSha, headSha }) {
+  const normBase = String(baseSha ?? '').trim()
+  const normHead = String(headSha ?? '').trim()
+  if (!SHA40_RE.test(normBase) || !SHA40_RE.test(normHead)) {
+    throw new Error(`classifyGitRangeInfra 要求 40 位提交 SHA（base=${normBase || '<空>'}, head=${normHead || '<空>'}）`)
+  }
   const diffRaw = runGit(repoRoot, [
     'diff',
     '--name-status',
     '--no-renames',
-    `${baseSha}..${headSha}`,
+    `${normBase}..${normHead}`,
+    '--',
   ])
 
   const entries = []
@@ -522,10 +530,15 @@ export function runCli(argv = process.argv.slice(2)) {
       },
     ])
   } else {
-    if (!base || ZERO_SHA_RE.test(base)) {
-      base = runGit(repoRoot, ['rev-parse', `${head}~1`]).trim()
+    if (base.startsWith('-') || head.startsWith('-')) {
+      throw new Error('拒绝以 "-" 开头的 --base 或 --head 参数')
     }
-    report = classifyGitRangeInfra({ repoRoot, baseSha: base, headSha: head })
+    const resolvedHead = runGit(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${head}^{commit}`]).trim()
+    const resolvedBase =
+      !base || ZERO_SHA_RE.test(base)
+        ? runGit(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${resolvedHead}~1^{commit}`]).trim()
+        : runGit(repoRoot, ['rev-parse', '--verify', '--end-of-options', `${base}^{commit}`]).trim()
+    report = classifyGitRangeInfra({ repoRoot, baseSha: resolvedBase, headSha: resolvedHead })
   }
 
   if (githubOutput) {

@@ -90,6 +90,31 @@ function parseEventStdin(raw) {
   return parseJsonObjectString(cleaned) || {};
 }
 
+function parseEventStdinStrict(raw) {
+  const cleaned = stripBom(raw).trim();
+  if (!cleaned) return { ok: true, event: {} };
+  const parsed = parseJsonObjectString(cleaned);
+  if (!parsed) {
+    return { ok: false, error: 'Malformed or non-object hook event JSON on stdin' };
+  }
+  return { ok: true, event: parsed };
+}
+
+function extractCommandLine(args) {
+  if (!isPlainObject(args)) return '';
+  if (typeof args.CommandLine === 'string') return args.CommandLine;
+  if (typeof args.command === 'string') return args.command;
+  return '';
+}
+
+function extractFilePath(args) {
+  if (!isPlainObject(args)) return '';
+  if (typeof args.Path === 'string') return args.Path;
+  if (typeof args.file_path === 'string') return args.file_path;
+  if (typeof args.filePath === 'string') return args.filePath;
+  return '';
+}
+
 function extractToolCall(event) {
   if (!isPlainObject(event)) return null;
   const rawTc = isPlainObject(event.toolCall) ? event.toolCall : isPlainObject(event.tool) ? event.tool : null;
@@ -144,7 +169,7 @@ function safeStringify(value) {
 }
 
 function expandHome(inputPath) {
-  const s = String(inputPath || '').trim();
+  const s = String(inputPath || '').replace(/\0/g, '').trim();
   if (!s) return '';
   if (s === '~') return os.homedir();
   if (s.startsWith('~/') || s.startsWith('~\\')) {
@@ -162,6 +187,8 @@ function getDefaultConfigPath() {
 function readJsonObjectSafe(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) return null;
+    const st = fs.statSync(filePath);
+    if (!st.isFile() || st.size > 1024 * 1024) return null;
     const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '');
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
@@ -297,6 +324,8 @@ function loadKitConfig(options = {}) {
 module.exports = {
   DEFAULT_CONFIG,
   expandHome,
+  extractCommandLine,
+  extractFilePath,
   extractToolCall,
   getDefaultConfigPath,
   isHookDisabled,
@@ -304,6 +333,7 @@ module.exports = {
   isSafeStateKey,
   loadKitConfig,
   parseEventStdin,
+  parseEventStdinStrict,
   parseJsonObjectString,
   parsePositiveThreshold,
   safeStringify,

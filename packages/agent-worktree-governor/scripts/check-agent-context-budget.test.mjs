@@ -530,3 +530,29 @@ test('Wave 11 安全回归：parseRuleTrigger 严格 YAML、CRL/LF token 一致�
     rmSync(tmpBase, { recursive: true, force: true })
   }
 })
+
+test('v1.5.0 tracks .agents/AGENTS.md and .agents/GEMINI.md in both classic and Antigravity budgets', () => {
+  assert.equal(classifyAutoLoadedFile('.agents/AGENTS.md'), 'root')
+  assert.equal(classifyAutoLoadedFile('.agents/GEMINI.md'), 'root')
+  assert.equal(classifyAntigravityFile('.agents/AGENTS.md'), 'rule_always_on')
+  assert.equal(classifyAntigravityFile('.agents/GEMINI.md'), 'rule_always_on')
+
+  const repo = mkdtempSync(path.join(tmpdir(), 'budget-dot-agents-'))
+  try {
+    execFileSync('git', ['init', '-q'], { cwd: repo })
+    mkdirSync(path.join(repo, '.agents'), { recursive: true })
+    writeFileSync(path.join(repo, '.agents/AGENTS.md'), '# Agents rules\n', 'utf8')
+    writeFileSync(path.join(repo, '.agents/GEMINI.md'), '# Gemini rules\n', 'utf8')
+    execFileSync('git', ['add', '.agents/AGENTS.md', '.agents/GEMINI.md'], { cwd: repo })
+
+    const tracked = listTrackedAntigravityFiles(repo)
+    assert.ok(tracked.includes('.agents/AGENTS.md'))
+    assert.ok(tracked.includes('.agents/GEMINI.md'))
+
+    const autoRecs = measureAutoLoadedFiles(repo)
+    assert.ok(autoRecs.some((r) => r.path === '.agents/AGENTS.md' && r.category === 'root'))
+    assert.ok(autoRecs.some((r) => r.path === '.agents/GEMINI.md' && r.category === 'root'))
+  } finally {
+    rmSync(repo, { recursive: true, force: true })
+  }
+})
