@@ -194,7 +194,7 @@ async function verifyServerLifecycle({ command, serverPath, pluginDir, dataDir, 
     const appRes = resources.find((r) => r.uri === appUri)
     assert.ok(appRes)
     assert.equal(appRes.mimeType, 'text/html;profile=mcp-app')
-    assert.deepEqual(appRes._meta, { ui: { prefersBorder: false } })
+    assert.deepEqual(appRes._meta, { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } } })
     const statusRes = resources.find((r) => r.uri === statusUri)
     assert.ok(statusRes)
     assert.equal(statusRes.mimeType, 'text/markdown')
@@ -202,7 +202,7 @@ async function verifyServerLifecycle({ command, serverPath, pluginDir, dataDir, 
     const readAppResp = await client.request('resources/read', { uri: appUri })
     assert.equal(readAppResp.result.contents.length, 1)
     assert.equal(readAppResp.result.contents[0].mimeType, 'text/html;profile=mcp-app')
-    assert.deepEqual(readAppResp.result.contents[0]._meta, { ui: { prefersBorder: false } })
+    assert.deepEqual(readAppResp.result.contents[0]._meta, { ui: { prefersBorder: false, csp: { connectDomains: [], resourceDomains: [] } } })
     assert.equal(readAppResp.result.contents[0].text, expectedHtml)
 
     // Empty {} call returns sensible default structuredContent.
@@ -257,8 +257,12 @@ async function verifyServerLifecycle({ command, serverPath, pluginDir, dataDir, 
   }
 
   // Restart server against the same --data-dir to prove state survives view/server teardown.
-  const overrideHtml = path.join(dataDir, 'override.html')
+  // Override HTML must live inside pluginDir/assets/ unless AGENT_DELIVERY_ALLOW_EXTERNAL_HTML=1.
+  const assetsDir = path.join(pluginDir, 'assets')
+  const overrideHtml = path.join(assetsDir, 'override.html')
   writeFileSync(overrideHtml, '<!doctype html><html><body>override</body></html>\n', 'utf8')
+  const outsideHtml = path.join(dataDir, 'outside.html')
+  writeFileSync(outsideHtml, '<!doctype html><html><body>outside</body></html>\n', 'utf8')
   const restarted = createJsonRpcClient(command, [serverPath, `--data-dir=${dataDir}`], {
     env: { [htmlEnvVar]: overrideHtml },
   })
@@ -275,6 +279,19 @@ async function verifyServerLifecycle({ command, serverPath, pluginDir, dataDir, 
     assert.match(overrideRead.result.contents[0].text, /override/)
   } finally {
     const { stderr } = await restarted.close()
+    assert.equal(stderr, '')
+  }
+
+  const rejectedClient = createJsonRpcClient(command, [serverPath, `--data-dir=${dataDir}`], {
+    env: { [htmlEnvVar]: outsideHtml },
+  })
+  try {
+    await rejectedClient.request('initialize', { protocolVersion: '2025-11-25' })
+    const rejectedRead = await rejectedClient.request('resources/read', { uri: appUri })
+    assert.ok(rejectedRead.error)
+    assert.equal(rejectedRead.error.code, -32603)
+  } finally {
+    const { stderr } = await rejectedClient.close()
     assert.equal(stderr, '')
   }
 }

@@ -96,7 +96,7 @@ export function classifyAutoLoadedFile(relPath) {
   if (normalized === 'CLAUDE.md' || normalized === 'web-react/CLAUDE.md') {
     return null
   }
-  if (normalized === 'AGENTS.md' || normalized === 'web-react/AGENTS.md') {
+  if (normalized === 'AGENTS.md' || normalized === 'web-react/AGENTS.md' || /^\.agents\/(AGENTS|GEMINI)\.md$/.test(normalized)) {
     return 'root'
   }
   if (normalized === 'src/CLAUDE.md' || normalized === 'weapp-taro/CLAUDE.md') {
@@ -177,6 +177,9 @@ function isPathInsideRoot(candidatePath, rootPath) {
 export function classifyAntigravityFile(relPath) {
   const normalized = normalizeRelPath(relPath)
   if (/(^|\/)(GEMINI|AGENTS)\.md$/.test(normalized)) {
+    return 'rule_always_on'
+  }
+  if (/^\.agents\/(GEMINI|AGENTS)\.md$/.test(normalized)) {
     return 'rule_always_on'
   }
   if (/^\.agents\/rules\/.+\.md$/.test(normalized)) {
@@ -423,7 +426,7 @@ export function listTrackedAntigravityFiles(repoRoot = REPO_ROOT, options = {}) 
   if (options?.includeUntracked) {
     args.push('--others', '--exclude-standard')
   }
-  args.push('--', '*GEMINI.md', '*AGENTS.md', '.agents/rules/*.md', '.agents/skills.json', '.agents/plugins.json')
+  args.push('--', '*GEMINI.md', '*AGENTS.md', '.agents/AGENTS.md', '.agents/GEMINI.md', '.agents/rules/*.md', '.agents/skills.json', '.agents/plugins.json')
   const out = execFileSync('git', args, { cwd: repoRoot, encoding: 'utf8', env: cleanGitEnv() })
   const set = new Set(
     out
@@ -887,7 +890,7 @@ export function renderAntigravityReportMarkdown(agyResult) {
 export function listTrackedAutoLoadedFiles(repoRoot = REPO_ROOT) {
   const out = execFileSync(
     'git',
-    ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', '*AGENTS.md', '*CLAUDE.md', '.claude/rules/*.md'],
+    ['-c', 'core.quotepath=false', 'ls-files', '-z', '--', '*AGENTS.md', '*CLAUDE.md', '.agents/AGENTS.md', '.agents/GEMINI.md', '.claude/rules/*.md'],
     { cwd: repoRoot, encoding: 'utf8', env: cleanGitEnv() },
   )
   const set = new Set(

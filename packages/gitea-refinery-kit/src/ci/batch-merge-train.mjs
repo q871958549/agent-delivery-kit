@@ -212,11 +212,15 @@ function createSyntheticMergeCommit(repoRoot, treeSha, parentA, parentB, message
 }
 
 function listChangedFilesSinceMergeBase(repoRoot, baseSha, headSha) {
+  if (!SHA40_RE.test(String(baseSha || '')) || !SHA40_RE.test(String(headSha || ''))) {
+    throw new Error(`listChangedFilesSinceMergeBase 要求 40 位提交 SHA（base=${baseSha}, head=${headSha}）`)
+  }
   const mergeBase = gitExec(repoRoot, ['merge-base', baseSha, headSha])
   const raw = gitExec(repoRoot, [
     'diff',
     '--name-only',
     `${mergeBase}..${headSha}`,
+    '--',
   ])
   if (!raw) return { mergeBase, files: [] }
   return {
@@ -375,6 +379,18 @@ export function planMergeTrain({
       continue
     }
 
+    if (!SHA40_RE.test(String(pr.headSha || ''))) {
+      deferred.push({
+        number: pr.number,
+        title: pr.title,
+        headSha: pr.headSha,
+        reason: 'invalid-head-sha',
+        detail: 'PR 头提交 headSha 必须是 40 位完整 SHA',
+        conflicts: [],
+      })
+      continue
+    }
+
     if (!ensureCommitObject(repoRoot, pr.headSha, allowFetch, remote)) {
       deferred.push({
         number: pr.number,
@@ -518,6 +534,19 @@ export function planMergeTrain({
           gateState: pr.gateState,
           reason: 'batch-capacity-limit',
           detail: `已达投机列车单班上限（maxBatchSize=${maxBatchSize}），顺延下一班`,
+          conflicts: [],
+        })
+        continue
+      }
+
+      if (!SHA40_RE.test(String(pr.headSha || ''))) {
+        speculativeDeferred.push({
+          number: pr.number,
+          title: pr.title,
+          headSha: pr.headSha,
+          gateState: pr.gateState,
+          reason: 'invalid-head-sha',
+          detail: '投机候选 PR 头提交 headSha 必须是 40 位完整 SHA',
           conflicts: [],
         })
         continue

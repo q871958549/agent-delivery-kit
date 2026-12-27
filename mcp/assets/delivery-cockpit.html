@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; img-src 'none'; base-uri 'none'; form-action 'none';">
   <title>Delivery Governance Cockpit</title>
   <style>
     :root {
@@ -807,7 +808,7 @@
     <main id="main" class="main">
       <div id="loading" class="empty-state">
         <div>正在连接宿主并读取治理快照…</div>
-        <div class="meta-note">零依赖 SEP-1865 MCP App · CSP default-src 'none'</div>
+        <div class="meta-note">零依赖 SEP-1865 MCP App · CSP default-src 'none' (inline script/style)</div>
       </div>
       <div id="content" class="hidden"></div>
     </main>
@@ -879,9 +880,71 @@
         },
       ];
 
+      const ALLOWED_CSS_VAR_RE = /^--(?:color-(?:background|text|border|ring|accent|surface|shadow)(?:-(?:primary|secondary|tertiary|inverse|success|warning|danger|info|hover|active|muted|subtle))?|font-(?:sans|mono|family|size)(?:-(?:xs|sm|md|lg|base|mono|sans))?|radius-(?:sm|md|lg|xl|full))$/;
+      const UNSAFE_CSS_VALUE_RE = /(?:url|image-set|expression|var)\s*\(|@import|javascript:|\/\*|[;{}<>\\]/i;
+      const SAFE_CSS_VALUE_RE = /^[#().,%+\-\sA-Za-z0-9_]{1,120}$/;
+      const DANGEROUS_URL_ATTRS = new Set(['href', 'src', 'action', 'formaction', 'xlink:href']);
+      const DANGEROUS_SCHEME_RE = /^\s*(?:javascript|vbscript|data):/i;
+
+      function createSessionNonce() {
+        if (window.crypto && typeof window.crypto.getRandomValues === 'function') {
+          const buf = new Uint8Array(16);
+          window.crypto.getRandomValues(buf);
+          return Array.from(buf, (b) => b.toString(16).padStart(2, '0')).join('');
+        }
+        return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+      }
+
+      function sanitizeSingleLine(value) {
+        return String(value ?? '').replace(/[\r\n\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+      }
+
+      function isSafeCssValue(raw) {
+        const s = String(raw ?? '').trim();
+        if (!s) return false;
+        if (UNSAFE_CSS_VALUE_RE.test(s)) return false;
+        return SAFE_CSS_VALUE_RE.test(s);
+      }
+
+      function normalizeFsPath(p) {
+        return String(p || '').replace(/\\/g, '/').replace(/^\/([A-Za-z]:\/)/, '$1').replace(/\/+$/, '');
+      }
+
+      function isSafeWorkspaceFileUri(fileUri, allowedRoot) {
+        if (typeof fileUri !== 'string' || !fileUri.trim() || /[\x00-\x1f\x7f]/.test(fileUri)) return false;
+        let parsed;
+        try {
+          parsed = new URL(fileUri.trim());
+        } catch {
+          return false;
+        }
+        if (parsed.protocol !== 'file:') return false;
+        if (allowedRoot) {
+          let decoded;
+          try {
+            decoded = decodeURIComponent(parsed.pathname);
+          } catch {
+            return false;
+          }
+          const normFile = normalizeFsPath(decoded);
+          const normRoot = normalizeFsPath(allowedRoot);
+          const cmpFile = /^[A-Za-z]:\//.test(normRoot) ? normFile.toLowerCase() : normFile;
+          const cmpRoot = /^[A-Za-z]:\//.test(normRoot) ? normRoot.toLowerCase() : normRoot;
+          if (cmpFile !== cmpRoot && !cmpFile.startsWith(`${cmpRoot}/`)) return false;
+        }
+        return true;
+      }
+
       const state = {
         nextId: 1,
         pending: new Map(),
+        hostOrigin: null,
+        opaqueOrigin: false,
+        connected: false,
+        initRequestId: null,
+        sessionNonce: createSessionNonce(),
+        queuedNotifications: [],
+        initialRepoRoot: null,
         hostCapabilities: {},
         hostContext: {},
         snapshot: null,
@@ -915,12 +978,18 @@
               node.className = val;
             } else if (key === 'textContent') {
               node.textContent = String(val);
-            } else if (key.startsWith('on') && typeof val === 'function') {
-              node.addEventListener(key.slice(2).toLowerCase(), val);
+            } else if (key.toLowerCase().startsWith('on')) {
+              if (typeof val === 'function') {
+                node.addEventListener(key.slice(2).toLowerCase(), val);
+              }
             } else if (key === 'style' && typeof val === 'object') {
               for (const [sk, sv] of Object.entries(val)) {
-                node.style.setProperty(sk, String(sv));
+                if (isSafeCssValue(sv)) {
+                  node.style.setProperty(sk, String(sv));
+                }
               }
+            } else if (DANGEROUS_URL_ATTRS.has(key.toLowerCase()) && DANGEROUS_SCHEME_RE.test(String(val))) {
+              continue;
             } else {
               node.setAttribute(key, String(val));
             }
@@ -961,8 +1030,8 @@
         }
         if (ctx.styles && ctx.styles.variables && typeof ctx.styles.variables === 'object') {
           for (const [k, v] of Object.entries(ctx.styles.variables)) {
-            if (k.startsWith('--') && (typeof v === 'string' || typeof v === 'number')) {
-              document.documentElement.style.setProperty(k, String(v));
+            if (ALLOWED_CSS_VAR_RE.test(k) && (typeof v === 'string' || typeof v === 'number') && isSafeCssValue(v)) {
+              document.documentElement.style.setProperty(k, String(v).trim());
             }
           }
         }
@@ -985,9 +1054,9 @@
       }
 
       function postMessageRaw(payload) {
-        if (window.parent && window.parent !== window) {
-          window.parent.postMessage(payload, '*');
-        }
+        if (!window.parent || window.parent === window) return;
+        const targetOrigin = state.hostOrigin && state.hostOrigin !== 'null' ? state.hostOrigin : '*';
+        window.parent.postMessage(payload, targetOrigin);
       }
 
       function sendNotification(method, params = {}) {
@@ -996,6 +1065,9 @@
 
       function sendRequest(method, params = {}, timeoutMs = 15000) {
         const id = state.nextId++;
+        if (method === 'ui/initialize') {
+          state.initRequestId = id;
+        }
         return new Promise((resolve, reject) => {
           const timer = setTimeout(() => {
             state.pending.delete(id);
@@ -1039,6 +1111,14 @@
 
       function applySnapshot(snapshot) {
         if (!snapshot || typeof snapshot !== 'object') return;
+        if (typeof snapshot.repoRoot === 'string' && snapshot.repoRoot.trim()) {
+          if (!state.initialRepoRoot) {
+            state.initialRepoRoot = snapshot.repoRoot.trim();
+          } else if (normalizeFsPath(snapshot.repoRoot.trim()) !== normalizeFsPath(state.initialRepoRoot)) {
+            setToast('已忽略与会话工作区不符的快照 repoRoot', 'warn');
+            return;
+          }
+        }
         state.snapshot = snapshot;
         if (snapshot.appliedRefs && snapshot.appliedRefs.baseRef) {
           state.baseRefInput = snapshot.appliedRefs.baseRef;
@@ -1057,14 +1137,14 @@
       }
 
       async function openFileInAuxPane(fileUri, label) {
-        if (!fileUri) {
-          setToast(`无法打开 ${label}：缺少 file:// URI`, 'warn');
+        if (!isSafeWorkspaceFileUri(fileUri, state.initialRepoRoot)) {
+          setToast(`无法打开 ${sanitizeSingleLine(label)}：仅允许当前工作区内的 file:// URI`, 'warn');
           return;
         }
         try {
           const res = await sendRequest('com.google.antigravity/toggle-aux-pane', {
             tabType: 'fileView',
-            uri: fileUri,
+            uri: fileUri.trim(),
           }, 6000);
           if (res && res.isError) {
             setToast(`当前视图不支持侧栏打开 ${label}`, 'warn');
@@ -1088,11 +1168,16 @@
         setToast('正在刷新治理审计…');
         try {
           const callArgs = { ...(state.baseArgs || {}) };
-          if (state.snapshot && state.snapshot.repoRoot && !callArgs.repoRoot) {
-            callArgs.repoRoot = state.snapshot.repoRoot;
+          if (state.initialRepoRoot) {
+            callArgs.repoRoot = state.initialRepoRoot;
+          } else {
+            delete callArgs.repoRoot;
           }
           if (extraArgs && typeof extraArgs === 'object') {
-            Object.assign(callArgs, extraArgs);
+            for (const [k, v] of Object.entries(extraArgs)) {
+              if (k === 'repoRoot') continue;
+              callArgs[k] = v;
+            }
           }
           if (!callArgs.baseRef) {
             delete callArgs.baseRef;
@@ -1119,52 +1204,54 @@
 
       function buildCapsuleText(snap) {
         const lines = [
-          `[Delivery Governance Capsule | repo=${snap.repoName || 'workspace'} | status=${snap.overallStatus}]`,
+          `[Delivery Governance Capsule | repo=${sanitizeSingleLine(snap.repoName || 'workspace')} | status=${sanitizeSingleLine(snap.overallStatus)}]`,
         ];
         if (snap.antigravity && !snap.antigravity.error) {
           const agy = snap.antigravity;
           lines.push(
-            `- Antigravity always-on rules: ${agy.alwaysOnEstimatedTokens}/${agy.caps.rulesBudgetTokens} tokens (${formatPct(agy.rulesBudgetRatio)}, ${agy.poolStatus}), truncated(>24KB)=${agy.truncatedFiles.length}`,
+            `- Antigravity always-on rules: ${Number(agy.alwaysOnEstimatedTokens) || 0}/${Number(agy.caps.rulesBudgetTokens) || 20000} tokens (${formatPct(agy.rulesBudgetRatio)}, ${sanitizeSingleLine(agy.poolStatus)}), truncated(>24KB)=${Number(agy.truncatedFiles.length) || 0}`,
           );
         }
         if (snap.contextBudget && !snap.contextBudget.error) {
           const cb = snap.contextBudget;
           lines.push(
-            `- Classic context budget: ${cb.fileCount} files, ${formatBytes(cb.totalBytes)}/${formatBytes(cb.maxTotalBytes)}, rules=${cb.rulePool.fileCount}/${cb.rulePool.maxFiles} (${cb.rulePool.poolStatus}), overCap=${cb.overCapCount}`,
+            `- Classic context budget: ${Number(cb.fileCount) || 0} files, ${formatBytes(cb.totalBytes)}/${formatBytes(cb.maxTotalBytes)}, rules=${Number(cb.rulePool.fileCount) || 0}/${Number(cb.rulePool.maxFiles) || 0} (${sanitizeSingleLine(cb.rulePool.poolStatus)}), overCap=${Number(cb.overCapCount) || 0}`,
           );
         }
         if (snap.repoHygiene && !snap.repoHygiene.error) {
           const hs = snap.repoHygiene.summary;
           lines.push(
-            `- Repo hygiene: adhocDocs=${hs.adhocRootDocsCount}, restrictedMedia=${hs.restrictedBinariesCount}, nonStdScripts=${hs.nonStandardTopScriptsCount}`,
+            `- Repo hygiene: adhocDocs=${Number(hs.adhocRootDocsCount) || 0}, restrictedMedia=${Number(hs.restrictedBinariesCount) || 0}, nonStdScripts=${Number(hs.nonStandardTopScriptsCount) || 0}`,
           );
         }
         if (snap.antigravityIgnore && !snap.antigravityIgnore.error) {
           const ig = snap.antigravityIgnore;
+          const missStacks = (ig.missingStacks || []).map(sanitizeSingleLine).filter(Boolean).join(',') || 'none';
+          const missDirs = (ig.missingHighNoiseDirs || []).map(sanitizeSingleLine).filter(Boolean).join(',') || 'none';
           lines.push(
-            `- .antigravityignore: status=${ig.status}, gitExcluded=${ig.gitExcluded}, missingStacks=[${ig.missingStacks.join(',') || 'none'}], missingDirs=[${ig.missingHighNoiseDirs.join(',') || 'none'}]`,
+            `- .antigravityignore: status=${sanitizeSingleLine(ig.status)}, gitExcluded=${Boolean(ig.gitExcluded)}, missingStacks=[${missStacks}], missingDirs=[${missDirs}]`,
           );
         }
         if (snap.agyLint && !snap.agyLint.error) {
           const al = snap.agyLint;
           lines.push(
-            `- agy-lint: score=${al.score}/100, errors=${al.counts.error}, warnings=${al.counts.warn}, info=${al.counts.info}`,
+            `- agy-lint: score=${Number(al.score) || 0}/100, errors=${Number(al.counts.error) || 0}, warnings=${Number(al.counts.warn) || 0}, info=${Number(al.counts.info) || 0}`,
           );
         }
         if (snap.agyDoctor && !snap.agyDoctor.error) {
           const dr = snap.agyDoctor;
           lines.push(
-            `- agy-doctor: score=${dr.score}/${dr.maxScore || 100} (grade=${dr.grade}), errors=${dr.counts.error}, warnings=${dr.counts.warn}`,
+            `- agy-doctor: score=${Number(dr.score) || 0}/${Number(dr.maxScore) || 100} (grade=${sanitizeSingleLine(dr.grade)}), errors=${Number(dr.counts.error) || 0}, warnings=${Number(dr.counts.warn) || 0}`,
           );
         }
         if (snap.riskAssessment && snap.riskAssessment.migrationLevel) {
           const ra = snap.riskAssessment;
           lines.push(
-            `- Change risk: ${ra.migrationLevel} / ${ra.infraLevel}, autoDeploy=${ra.autoDeployEligible}, action=${ra.recommendedAction}`,
+            `- Change risk: ${sanitizeSingleLine(ra.migrationLevel)} / ${sanitizeSingleLine(ra.infraLevel)}, autoDeploy=${Boolean(ra.autoDeployEligible)}, action=${sanitizeSingleLine(ra.recommendedAction)}`,
           );
         } else {
           lines.push(
-            `- Selected risk lookup: ${state.selectedMig} / ${state.selectedInfra} (autoDeploy=${isAutoDeploy(state.selectedMig, state.selectedInfra)})`,
+            `- Selected risk lookup: ${sanitizeSingleLine(state.selectedMig)} / ${sanitizeSingleLine(state.selectedInfra)} (autoDeploy=${isAutoDeploy(state.selectedMig, state.selectedInfra)})`,
           );
         }
         return lines.join('\n');
@@ -1183,7 +1270,7 @@
                 text,
                 _meta: {
                   'com.google.antigravity/ui': {
-                    label: `Governance: ${state.snapshot.repoName || 'workspace'} (${state.snapshot.overallStatus})`,
+                    label: `Governance: ${sanitizeSingleLine(state.snapshot.repoName || 'workspace')} (${sanitizeSingleLine(state.snapshot.overallStatus)})`,
                   },
                 },
               },
@@ -1805,13 +1892,50 @@
         updateCapabilityGates();
       }
 
+      function handleHostNotification(method, params) {
+        if (method === 'ui/notifications/tool-input') {
+          state.baseArgs = params.arguments && typeof params.arguments === 'object' ? { ...params.arguments } : {};
+          if (!state.initialRepoRoot && typeof state.baseArgs.repoRoot === 'string' && state.baseArgs.repoRoot.trim()) {
+            state.initialRepoRoot = state.baseArgs.repoRoot.trim();
+          }
+          if (!state.snapshot) {
+            loadingEl.firstElementChild.textContent = '正在执行治理审计…';
+          }
+        } else if (method === 'ui/notifications/tool-result') {
+          const next = extractSnapshotFromToolResult(params);
+          if (next) {
+            applySnapshot(next);
+          } else if (params.isError) {
+            loadingEl.firstElementChild.textContent = '审计工具执行失败，请点击“刷新审计”重试。';
+            setToast('初始审计返回错误', 'err');
+          }
+        } else if (method === 'ui/notifications/tool-cancelled') {
+          setToast('工具调用已取消', 'warn');
+        } else if (method === 'ui/notifications/host-context-changed') {
+          applyHostContext(params);
+        }
+      }
+
       window.addEventListener('message', (event) => {
-        if (event.source !== window.parent) return;
+        if (!window.parent || window.parent === window || event.source !== window.parent) return;
         const msg = event.data;
         if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0') return;
+        if (state.hostOrigin !== null && event.origin !== state.hostOrigin) return;
 
         // Response to an outbound request
         if (msg.id !== undefined && msg.method === undefined && state.pending.has(msg.id)) {
+          if (msg.id === state.initRequestId && !msg.error) {
+            const echoNonce = msg.result && msg.result._meta && msg.result._meta.handshakeNonce;
+            if (event.origin === 'null' && echoNonce !== undefined && echoNonce !== state.sessionNonce) {
+              return;
+            }
+            if (event.origin && event.origin !== 'null') {
+              state.hostOrigin = event.origin;
+            } else {
+              state.opaqueOrigin = true;
+            }
+            state.connected = true;
+          }
           const entry = state.pending.get(msg.id);
           state.pending.delete(msg.id);
           clearTimeout(entry.timer);
@@ -1821,6 +1945,13 @@
             entry.reject(err);
           } else {
             entry.resolve(msg.result);
+          }
+          return;
+        }
+
+        if (!state.connected) {
+          if (msg.method && msg.method.startsWith('ui/notifications/') && state.queuedNotifications.length < 16) {
+            state.queuedNotifications.push({ origin: event.origin, method: msg.method, params: msg.params || {} });
           }
           return;
         }
@@ -1840,25 +1971,7 @@
         }
 
         // Inbound notifications from host
-        const params = msg.params || {};
-        if (msg.method === 'ui/notifications/tool-input') {
-          state.baseArgs = params.arguments && typeof params.arguments === 'object' ? { ...params.arguments } : {};
-          if (!state.snapshot) {
-            loadingEl.firstElementChild.textContent = '正在执行治理审计…';
-          }
-        } else if (msg.method === 'ui/notifications/tool-result') {
-          const next = extractSnapshotFromToolResult(params);
-          if (next) {
-            applySnapshot(next);
-          } else if (params.isError) {
-            loadingEl.firstElementChild.textContent = '审计工具执行失败，请点击“刷新审计”重试。';
-            setToast('初始审计返回错误', 'err');
-          }
-        } else if (msg.method === 'ui/notifications/tool-cancelled') {
-          setToast('工具调用已取消', 'warn');
-        } else if (msg.method === 'ui/notifications/host-context-changed') {
-          applyHostContext(params);
-        }
+        handleHostNotification(msg.method, msg.params || {});
       });
 
       btnRefresh.addEventListener('click', () => refreshAudit());
@@ -1872,14 +1985,22 @@
             protocolVersion: PROTOCOL_VERSION,
             appInfo: APP_INFO,
             appCapabilities: {},
+            _meta: { handshakeNonce: state.sessionNonce },
           }, 8000);
           state.hostCapabilities = (initResult && initResult.hostCapabilities) || {};
           if (initResult && initResult.hostContext) {
             applyHostContext(initResult.hostContext);
           }
           sendNotification('ui/notifications/initialized', {});
+          const pendingNotes = state.queuedNotifications.splice(0, state.queuedNotifications.length);
+          for (const note of pendingNotes) {
+            if (state.hostOrigin === null || note.origin === state.hostOrigin) {
+              handleHostNotification(note.method, note.params);
+            }
+          }
           updateCapabilityGates();
         } catch (err) {
+          state.queuedNotifications = [];
           setToast(`宿主握手失败：${err.message || err}`, 'warn');
           updateCapabilityGates();
         }

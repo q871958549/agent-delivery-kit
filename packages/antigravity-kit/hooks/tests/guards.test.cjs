@@ -659,3 +659,57 @@ test('pre-command-bloat-guard auto-bounds standalone git log via PreToolUse.over
   );
   assert.deepEqual(retry, { decision: 'allow' });
 });
+
+test('v1.5.0 red-team hardening: guard-secrets lexer, fail-closed, redaction, tamper guard, and bloat segments', () => {
+  const { evaluateFileAccess, redactSecrets, handleHookEvent } = require('../guard-secrets.cjs');
+
+  // Lexer bypasses closed: continuation, unquoted comment swallowing quote, command sub, quote concat, escape, slash collapse, boundary
+  assert.equal(evaluateCommand('git \\\nadd .env.prod'), '.env.prod');
+  assert.equal(evaluateCommand('echo ok # "\ngit add .env.prod'), '.env.prod');
+  assert.equal(evaluateCommand('$(git add .env.prod)'), '.env.prod');
+  assert.equal(evaluateCommand('git add ".env.""prod"'), '.env.prod');
+  assert.equal(evaluateCommand('git add .env.pr\\oduction'), '.env.production');
+  assert.equal(evaluateCommand('git add .env.prod_local'), '.env.prod');
+  assert.equal(evaluateCommand('git add docker//certs//ca.crt'), 'docker/certs/');
+  assert.equal(evaluateCommand('git add .env'), '.env');
+  assert.equal(evaluateCommand('git add .env.local'), '.env.local');
+  assert.equal(evaluateCommand('git add id_dsa'), 'id_dsa');
+  assert.equal(evaluateCommand('git add id_ecdsa'), 'id_ecdsa');
+  assert.equal(evaluateCommand('git add cert.p12'), '.p12');
+  assert.equal(evaluateCommand('git add .env.example'), null);
+  assert.equal(evaluateCommand('git add .env.local.example'), null);
+  assert.equal(evaluateCommand('git add id_rsa.pub'), null);
+
+  // Wrapper / alias / base64|sh / credential read / config tamper blocking
+  assert.equal(evaluateCommand('sh -c "git add .env.prod"'), '.env.prod');
+  assert.equal(evaluateCommand('eval "git add .env.local"'), '.env.local');
+  assert.equal(evaluateCommand('echo Z2l0 | base64 -d | sh'), 'encoded-shell-pipeline');
+  assert.equal(evaluateCommand('alias g=git; g add .env.prod'), 'git-alias-bypass');
+  assert.equal(evaluateCommand('cat .env.production'), '.env.production');
+  assert.equal(evaluateCommand('rm ~/.config/antigravity-kit/local.env.json'), 'protected-guard-config');
+  assert.equal(evaluateCommand('echo "{}" > packages/antigravity-kit/hooks.json'), 'protected-guard-config');
+
+  // read_file / write_file / edit_file checks
+  assert.equal(evaluateFileAccess('/repo/.env.local', 'read_file'), '.env.local');
+  assert.equal(evaluateFileAccess('/repo/.env.example', 'read_file'), null);
+  assert.equal(evaluateFileAccess('/repo/packages/antigravity-kit/hooks/guard-secrets.cjs', 'edit_file'), 'protected-guard-config');
+
+  // Fail-closed on invalid JSON and argsParseError
+  assert.equal(handleHookEvent('{broken', false).decision, 'deny');
+  assert.equal(handleHookEvent(JSON.stringify({ toolCall: { name: 'run_command', args: '{bad' } }), false).decision, 'deny');
+
+  // PostToolUse redaction (using synthetic token strings split so sanitize scanner stays clean)
+  const fakeGh = 'ghp_' + '1234567890abcdef1234';
+  const postRes = handleHookEvent(
+    JSON.stringify({ hookEventName: 'PostToolUse', toolCall: { name: 'run_command', args: {} }, toolResult: `token=${fakeGh}` }),
+    true
+  );
+  assert.equal(postRes.overwriteResult, 'token=[REDACTED_TOKEN]');
+  assert.equal(redactSecrets('clean output'), 'clean output');
+
+  // pre-command-bloat-guard segments independently
+  assert.equal(isUnboundedDumpCommand('cat big.log\necho done | head -n 5'), true);
+  assert.equal(isUnboundedDumpCommand('FOO=1 cat big.log'), true);
+  assert.equal(isUnboundedDumpCommand('cat big.log | head -n 10; echo ok'), false);
+  assert.equal(isUnboundedDumpCommand('git diff --stat\ncat big.log'), true);
+});

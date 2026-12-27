@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -223,5 +223,53 @@ test('CLI 严禁通过明文 --hmac-key 传参，仅允许 --hmac-key-file 或�
     assert.equal(verifyCode, 0)
   } finally {
     rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('v1.5.0 verifyPreAckTicket enforces allowedRoots, rejects symlinks, and caps file size', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'preack-sec-'))
+  const otherDir = mkdtempSync(join(tmpdir(), 'preack-sec-out-'))
+  try {
+    const key = 'test-hmac-key-v150'
+    const issued = issuePreAckTicket({
+      preAckDir: dir,
+      sha: SAMPLE_SHA,
+      approvedBy: 'lead',
+      approverFingerprint: 'fp-150',
+      reason: 'security test',
+      approvedInfraFiles: [],
+      approvedMigrationFiles: [],
+      hmacKey: key,
+    })
+
+    const outOfRoot = verifyPreAckTicket(issued.ticketPath, {
+      expectedSha: SAMPLE_SHA,
+      hmacKey: key,
+      allowedRoots: [otherDir],
+      requireSignature: true,
+    })
+    assert.equal(outOfRoot.valid, false)
+    assert.equal(outOfRoot.statusReason, 'path-outside-allowed-root')
+
+    if (process.platform !== 'win32') {
+      const linkPath = join(otherDir, 'link.json')
+      symlinkSync(issued.ticketPath, linkPath)
+      const symRes = verifyPreAckTicket(linkPath, {
+        expectedSha: SAMPLE_SHA,
+        hmacKey: key,
+        requireSignature: true,
+      })
+      assert.equal(symRes.valid, false)
+      assert.equal(symRes.statusReason, 'invalid-file-type')
+    }
+
+    const hugePath = join(dir, 'huge.json')
+    writeFileSync(hugePath, ' '.repeat(1024 * 1024 + 32), 'utf8')
+    const bigRes = verifyPreAckTicket(hugePath, { expectedSha: SAMPLE_SHA })
+    assert.equal(bigRes.valid, false)
+    assert.equal(bigRes.statusReason, 'file-too-large')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    rmSync(otherDir, { recursive: true, force: true })
   }
 })

@@ -706,3 +706,68 @@ test('agy-doctor 与 agy-sdk-harness 子命令支持 --json/--markdown/--strict/
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('CLI agy-sandbox indexes large output and supports search/slice/stats/prune', () => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'agy-cli-sandbox-'))
+  try {
+    const sbDir = path.join(dir, 'sb')
+    const runRes = spawnSync(
+      process.execPath,
+      [
+        CLI_ENTRY,
+        'agy-sandbox',
+        'run',
+        '--dir',
+        sbDir,
+        '--backend',
+        'jsonl',
+        '--threshold',
+        '512',
+        '--json',
+        '--',
+        process.execPath,
+        '-e',
+        'for (let i = 1; i <= 60; i++) console.log(`row ${i}: ${i === 42 ? "alpha_sentinel" : "padding_data_0123456789"}`)',
+      ],
+      { encoding: 'utf8' },
+    )
+    assert.equal(runRes.status, 0, runRes.stderr)
+    const runJson = JSON.parse(runRes.stdout)
+    assert.equal(runJson.sandboxed, true)
+    assert.ok(runJson.summaryBytes < 600)
+
+    const searchRes = spawnSync(
+      process.execPath,
+      [CLI_ENTRY, 'agy-sandbox', 'search', runJson.runId, 'alpha_sentinel', '--dir', sbDir],
+      { encoding: 'utf8' },
+    )
+    assert.equal(searchRes.status, 0, searchRes.stderr)
+    assert.equal(JSON.parse(searchRes.stdout).totalMatches, 1)
+
+    const sliceRes = spawnSync(
+      process.execPath,
+      [CLI_ENTRY, 'agy-sandbox', 'slice', runJson.runId, '41', '43', '--dir', sbDir],
+      { encoding: 'utf8' },
+    )
+    assert.equal(sliceRes.status, 0, sliceRes.stderr)
+    assert.match(JSON.parse(sliceRes.stdout).content, /alpha_sentinel/)
+
+    const statsRes = spawnSync(
+      process.execPath,
+      [CLI_ENTRY, 'agy-sandbox', 'stats', '--dir', sbDir],
+      { encoding: 'utf8' },
+    )
+    assert.equal(statsRes.status, 0, statsRes.stderr)
+    assert.equal(JSON.parse(statsRes.stdout).runCount, 1)
+
+    const pruneRes = spawnSync(
+      process.execPath,
+      [CLI_ENTRY, 'agy-sandbox', 'prune', '--dir', sbDir, '--max-runs', '0'],
+      { encoding: 'utf8' },
+    )
+    assert.equal(pruneRes.status, 0, pruneRes.stderr)
+    assert.equal(JSON.parse(pruneRes.stdout).prunedCount, 1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

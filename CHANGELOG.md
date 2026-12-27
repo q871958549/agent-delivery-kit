@@ -2,6 +2,19 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.0] - 2026-12-27
+
+### Added
+- **Portable Output Sandbox (`scripts/antigravity-sandbox.mjs` / `agent-delivery agy-sandbox`)**: Zero-dependency command output indexer preferring built-in `node:sqlite` (`DatabaseSync` + FTS5 + BM25) with scoped `ExperimentalWarning` suppression and pure-JS JSONL 40-line chunked BM25 inverted-index fallback; passes outputs `<16384` bytes through verbatim and replaces larger outputs with `<600B` redacted UTF-8 summaries.
+- **14th Read-Only MCP Tool (`query_sandboxed_output`)**: Exposed `search`, `slice`, and `stats` lookups over indexed sandbox runs in `mcp/agent-delivery-mcp.mjs` with strict validation and symlink/path-traversal guards.
+- **`.agents/AGENTS.md` & `.agents/GEMINI.md` Context Budget Coverage**: Extended `check-agent-context-budget.mjs` to track and budget `.agents/AGENTS.md` and `.agents/GEMINI.md` alongside root and scoped rules.
+- **Repository `.agents/` Example Configuration**: Added lightweight tracked `.agents/AGENTS.md` demonstrating progressive-disclosure setup cleanly within budget.
+
+### Security & Fixed
+- **Delivery Cockpit & SEP-1865 Scaffolder Hardening**: Pinned `event.origin` after `ui/initialize` (with session handshake nonce for opaque `'null'` origins and queued pre-handshake notifications), added explicit `_meta.ui.csp` and `<meta http-equiv="Content-Security-Policy">`, allowlisted `applyHostContext` CSS variables and sanitized values, validated `file://` URIs and pinned `snapshot.repoRoot`, added `window.parent !== window` and pending-timeout cleanup to scaffolded `app.html`, validated `requestedId` and escaped Markdown table cells, stripped control chars/newlines in `buildCapsuleText`, filtered `el()` `on*` and dangerous URL attrs, and restricted `*_APP_HTML` / `AGENT_DELIVERY_COCKPIT_HTML` overrides to non-symlink regular files inside `assets/`.
+- **Hook Guard Hardening (`guard-secrets.cjs`, `config-loader.cjs`, `pre-command-bloat-guard.cjs`)**: Upgraded shell lexer (`\\\n` continuation, unquoted `#` comments, `( )` and backtick boundaries, quote/escape folding, collapsed slashes, tightened `.env*` boundaries), added `.env`/`.env.local`/`id_dsa`/`id_ecdsa`/`.p12` patterns, expanded `hooks.json` coverage (`read_file`/`write_file`/`edit_file` PreToolUse, `PostToolUse` secret redaction, `--pre-commit` diff scan, protected hook/config tamper blocking), switched `guard-secrets.cjs` parse errors / `argsParseError` to fail-closed, added `parseEventStdinStrict` and regular-file config checks, and segmented `pre-command-bloat-guard.cjs` per command with explicit non-security documentation.
+- **MCP & Refinery Path/Argument Hardening**: Rejected symlinks and enforced default approved brain roots in `audit_conversation_trajectory`; enforced `lstat`/`O_NOFOLLOW`/regular-file/size-cap/root containment in `verify_pre_ack_ticket` & `pre-ack-ticket.mjs` (prioritizing env HMAC secret); enforced contained non-symlink baseline JSON reads in `check_agent_context_budget` and `check_repo_hygiene`; added `--end-of-options`, trailing `--`, `SHA40_RE` enforcement, and leading-`-` CLI rejection across `agent-delivery-mcp.mjs`, `classify-infra-surface.mjs`, `batch-merge-train.mjs`, and `classify-ef-migrations.mjs`.
+
 ## [Unreleased]
 
 ### Added

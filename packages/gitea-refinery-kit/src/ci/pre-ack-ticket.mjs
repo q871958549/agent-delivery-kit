@@ -1,8 +1,22 @@
 #!/usr/bin/env node
 
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import {
+  appendFileSync,
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const SHA40_RE = /^[a-f0-9]{40}$/i
@@ -10,6 +24,87 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i
 const TZ_ISO_RE = /(Z|[+-]\d{2}:\d{2})$/
 const MAX_TTL_HOURS = 72
 const MAX_TTL_MS = MAX_TTL_HOURS * 60 * 60 * 1000
+const MAX_TICKET_BYTES = 1024 * 1024
+const MAX_HMAC_KEY_BYTES = 64 * 1024
+
+function isInsideDir(baseDir, candidatePath) {
+  const rel = relative(baseDir, candidatePath)
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
+}
+
+function readRegularFileBounded(filePath, { maxBytes, allowedRoots = null, label = 'file' }) {
+  const abs = resolve(filePath)
+  let lst
+  try {
+    lst = lstatSync(abs)
+  } catch (err) {
+    const code = err?.code === 'ENOENT' ? 'ENOENT' : 'EACCESS'
+    const outErr = new Error(`无法访问${label}: ${abs}`)
+    outErr.code = code
+    throw outErr
+  }
+  if (lst.isSymbolicLink()) {
+    const outErr = new Error(`拒绝读取符号链接${label}: ${abs}`)
+    outErr.code = 'ESYMLINK'
+    throw outErr
+  }
+  if (!lst.isFile()) {
+    const outErr = new Error(`${label}必须为常规文件: ${abs}`)
+    outErr.code = 'ENOTFILE'
+    throw outErr
+  }
+  if (lst.size > maxBytes) {
+    const outErr = new Error(`${label}大小超过上限 (${maxBytes} bytes): ${abs}`)
+    outErr.code = 'EFBIG'
+    throw outErr
+  }
+  const realFile = realpathSync(abs)
+  if (Array.isArray(allowedRoots) && allowedRoots.length > 0) {
+    const inside = allowedRoots.some((root) => {
+      try {
+        const realRoot = realpathSync(resolve(root))
+        return statSync(realRoot).isDirectory() && isInsideDir(realRoot, realFile)
+      } catch {
+        return false
+      }
+    })
+    if (!inside) {
+      const outErr = new Error(`${label}越出允许根目录: ${abs}`)
+      outErr.code = 'EPERM'
+      throw outErr
+    }
+  }
+  const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW || 0)
+  const fd = openSync(realFile, openFlags)
+  try {
+    const fst = fstatSync(fd)
+    if (!fst.isFile()) {
+      const outErr = new Error(`${label}必须为常规文件: ${abs}`)
+      outErr.code = 'ENOTFILE'
+      throw outErr
+    }
+    if (fst.size > maxBytes) {
+      const outErr = new Error(`${label}大小超过上限 (${maxBytes} bytes): ${abs}`)
+      outErr.code = 'EFBIG'
+      throw outErr
+    }
+    const buf = Buffer.allocUnsafe(maxBytes + 1)
+    let total = 0
+    while (total < buf.length) {
+      const n = readSync(fd, buf, total, buf.length - total, null)
+      if (n === 0) break
+      total += n
+    }
+    if (total > maxBytes) {
+      const outErr = new Error(`${label}大小超过上限 (${maxBytes} bytes): ${abs}`)
+      outErr.code = 'EFBIG'
+      throw outErr
+    }
+    return buf.subarray(0, total).toString('utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
 
 export function normalizeRepoRelativePaths(files = []) {
   const seen = new Set()
@@ -23,21 +118,32 @@ export function normalizeRepoRelativePaths(files = []) {
   return [...seen].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
 }
 
-export function resolveHmacKey({ env = process.env, hmacKey = '', hmacKeyFile = '' } = {}) {
+export function resolveHmacKey({ env = process.env, hmacKey = '', hmacKeyFile = '', allowedRoots = null } = {}) {
   const direct = String(hmacKey || '').trim()
   if (direct) return direct
 
-  const explicitFile = String(hmacKeyFile || '').trim()
-  if (explicitFile) {
-    return readFileSync(resolve(explicitFile), 'utf8').trim()
-  }
+  const envSecret = String(env.HAN_PREACK_HMAC_KEY || '').trim()
+  if (envSecret) return envSecret
 
   const envFile = String(env.HAN_PREACK_HMAC_KEY_FILE || '').trim()
   if (envFile) {
-    return readFileSync(resolve(envFile), 'utf8').trim()
+    return readRegularFileBounded(envFile, {
+      maxBytes: MAX_HMAC_KEY_BYTES,
+      allowedRoots,
+      label: 'HMAC key 文件',
+    }).trim()
   }
 
-  return String(env.HAN_PREACK_HMAC_KEY || '').trim()
+  const explicitFile = String(hmacKeyFile || '').trim()
+  if (explicitFile) {
+    return readRegularFileBounded(explicitFile, {
+      maxBytes: MAX_HMAC_KEY_BYTES,
+      allowedRoots,
+      label: 'HMAC key 文件',
+    }).trim()
+  }
+
+  return ''
 }
 
 export function buildCanonicalPreAckPayload({
@@ -218,6 +324,7 @@ export function verifyPreAckTicket(
     requiredMigrationFiles = [],
     hmacKey = '',
     hmacKeyFile = '',
+    allowedRoots = null,
     requireSignature = false,
     env = process.env,
     now = new Date(),
@@ -237,12 +344,22 @@ export function verifyPreAckTicket(
 
   let ticket = ticketOrPath
   if (typeof ticketOrPath === 'string') {
-    const abs = resolve(ticketOrPath)
-    if (!existsSync(abs)) {
-      return fail('no-ticket')
+    let rawText
+    try {
+      rawText = readRegularFileBounded(ticketOrPath, {
+        maxBytes: MAX_TICKET_BYTES,
+        allowedRoots,
+        label: 'Pre-Ack 票据',
+      })
+    } catch (err) {
+      if (err?.code === 'ENOENT') return fail('no-ticket')
+      if (err?.code === 'ESYMLINK' || err?.code === 'ENOTFILE') return fail('invalid-file-type')
+      if (err?.code === 'EFBIG') return fail('file-too-large')
+      if (err?.code === 'EPERM') return fail('path-outside-allowed-root')
+      return fail('invalid-json')
     }
     try {
-      ticket = JSON.parse(readFileSync(abs, 'utf8'))
+      ticket = JSON.parse(rawText)
     } catch {
       return fail('invalid-json')
     }
@@ -326,7 +443,12 @@ export function verifyPreAckTicket(
       return fail('unsupported-signature-algorithm', { schemaVersion, approvedBy, approverFingerprint, reason: ticketReason })
     }
 
-    const resolvedKey = resolveHmacKey({ env, hmacKey, hmacKeyFile })
+    let resolvedKey
+    try {
+      resolvedKey = resolveHmacKey({ env, hmacKey, hmacKeyFile, allowedRoots })
+    } catch {
+      return fail('hmac-key-invalid', { schemaVersion, approvedBy, approverFingerprint, reason: ticketReason })
+    }
     if (!resolvedKey) {
       return fail('hmac-key-missing', { schemaVersion, approvedBy, approverFingerprint, reason: ticketReason })
     }
