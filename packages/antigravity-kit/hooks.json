@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "node ./hooks/guard-secrets.cjs",
+            "command": "node ./hooks/pre-run-command-bus.cjs",
             "timeout": 10
           }
         ]
@@ -67,16 +67,6 @@
   },
   "antigravity-quota-and-stability-guards": {
     "PreToolUse": [
-      {
-        "matcher": "run_command",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node ./hooks/pre-command-bloat-guard.cjs",
-            "timeout": 5
-          }
-        ]
-      },
       {
         "matcher": "invoke_subagent",
         "hooks": [

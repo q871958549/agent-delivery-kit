@@ -2,6 +2,15 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.1] - 2026-12-28
+
+### Added
+- **Single-Process `PreToolUse(run_command)` Hook Bus (`packages/antigravity-kit/hooks/pre-run-command-bus.cjs`)**: Evaluates `./guard-secrets.cjs` and `./pre-command-bloat-guard.cjs` sequentially in one Node process while preserving `deny`/`force_ask`/`ask` short-circuit decisions verbatim, shallow-merging `overwrite` across stages, and maintaining fail-open stdin behavior.
+- **Stateful Auto-Fix & Visual E2E Verification Workflows (`packages/antigravity-kit/workflows/`)**: Backported self-contained `auto-fix-and-verify.py` (trajectory error slicing, multi-turn `reviewer` handle, `with_budget`/`workflowTokens`) and `targeted-e2e-verify.py` (`browser_sandbox/references/` staging + `verified_screenshots`/`integrityWarning` false-green guard).
+
+### Fixed
+- **Windows Cross-Platform Python AST Probe (`scripts/workflow-lint.mjs`)**: Wrote `PYTHON_AST_PROBE` to a content-hashed temp file instead of passing ~32KB via `-c` (preventing Windows `CreateProcessW` `ENAMETOOLONG`) and added automatic fallback to `python` when default `python3` returns `ENOENT` or Windows Store stub exit `9009`.
+
 ## [1.5.0] - 2026-12-27
 
 ### Added

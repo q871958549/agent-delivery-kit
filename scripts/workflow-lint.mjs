@@ -3,7 +3,9 @@
 // 优先使用 python3 ast.PyCF_ALLOW_TOP_LEVEL_AWAIT 精确解析 AST；若环境无 python3 则回退至词法扫描。
 
 import { spawnSync } from 'node:child_process'
-import { lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -881,14 +883,56 @@ function countFindings(findings) {
   return { error, warn, info, total: findings.length }
 }
 
-function runPythonAstProbe(source, filePath, pythonBin = 'python3') {
-  const res = spawnSync(pythonBin, ['-I', '-B', '-c', PYTHON_AST_PROBE, filePath], {
-    input: source,
-    encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024,
-    timeout: 10000,
-    stdio: ['pipe', 'pipe', 'pipe'],
-  })
+let cachedProbePath = null
+
+function getPythonAstProbePath() {
+  if (cachedProbePath && existsSync(cachedProbePath)) {
+    return cachedProbePath
+  }
+  const hash12 = createHash('sha256').update(PYTHON_AST_PROBE, 'utf8').digest('hex').slice(0, 12)
+  const probePath = path.join(os.tmpdir(), `adk-workflow-lint-probe-${hash12}.py`)
+  if (!existsSync(probePath)) {
+    const tmpPath = `${probePath}.tmp.${process.pid}.${Math.random().toString(36).slice(2, 8)}`
+    writeFileSync(tmpPath, PYTHON_AST_PROBE, 'utf8')
+    try {
+      renameSync(tmpPath, probePath)
+    } catch (err) {
+      try {
+        if (existsSync(tmpPath)) unlinkSync(tmpPath)
+      } catch {
+        // ignore cleanup failure
+      }
+      if (!existsSync(probePath)) throw err
+    }
+  }
+  cachedProbePath = probePath
+  return probePath
+}
+
+function runPythonAstProbe(source, filePath, pythonBin = 'python3', allowPythonFallback = false) {
+  let probePath
+  try {
+    probePath = getPythonAstProbePath()
+  } catch (err) {
+    return {
+      ok: false,
+      missingPython: false,
+      reason: err?.code || 'probe_write_error',
+      detail: String(err?.message || err),
+    }
+  }
+  const invoke = (bin) =>
+    spawnSync(bin, ['-I', '-B', probePath, filePath], {
+      input: source,
+      encoding: 'utf8',
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 10000,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    })
+  let res = invoke(pythonBin)
+  if (allowPythonFallback && pythonBin === 'python3' && (res.error?.code === 'ENOENT' || res.status === 9009)) {
+    res = invoke('python')
+  }
   if (res.error) {
     if (res.error.code === 'ENOENT') {
       return { ok: false, missingPython: true, reason: 'ENOENT' }
@@ -1595,12 +1639,13 @@ function isConsumedUsageLexical(sigTokens, idx) {
 export function lintWorkflowSource(source, filePath = '<inline>', options = {}) {
   const normalized = normalizeSource(source)
   const useFallback = Boolean(options.forceFallback)
+  const hasExplicitPythonBin = Boolean(options.pythonBin)
   const pythonBin = options.pythonBin || 'python3'
 
   let engine = 'lexical-fallback'
   let raw = null
   if (!useFallback) {
-    const probeRes = runPythonAstProbe(normalized, filePath, pythonBin)
+    const probeRes = runPythonAstProbe(normalized, filePath, pythonBin, !hasExplicitPythonBin)
     if (probeRes.ok) {
       engine = 'python-ast'
       raw = probeRes.result

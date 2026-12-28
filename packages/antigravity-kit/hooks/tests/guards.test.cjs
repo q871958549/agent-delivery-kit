@@ -379,6 +379,7 @@ test('CLI stdin fail-open smoke checks pass for all hooks', () => {
     ['hooks/pre-subagent-model-guard.cjs'],
     ['hooks/pre-read-flood-guard.cjs'],
     ['hooks/pre-command-bloat-guard.cjs'],
+    ['hooks/pre-run-command-bus.cjs'],
     ['hooks/mcp-circuit-breaker.cjs', '--phase', 'pre'],
     ['hooks/mcp-circuit-breaker.cjs', '--phase', 'post'],
     ['hooks/guard-secrets.cjs'],

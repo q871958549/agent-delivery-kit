@@ -28,9 +28,9 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
   {
     rel: 'hooks.json',
     requiredSnippets: [
+      'pre-run-command-bus.cjs',
       'pre-subagent-model-guard.cjs',
       'pre-read-flood-guard.cjs',
-      'pre-command-bloat-guard.cjs',
       'swarm',
     ],
     forbiddenSnippets: [],
@@ -63,6 +63,16 @@ const REQUIRED_KIT_INVARIANTS = Object.freeze([
   {
     rel: 'workflows/pre-pr-tri-review.py',
     requiredSnippets: ['with_budget', 'tokens_used'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'workflows/auto-fix-and-verify.py',
+    requiredSnippets: ['with_budget', 'trajectory', 'workflowTokens'],
+    forbiddenSnippets: [],
+  },
+  {
+    rel: 'workflows/targeted-e2e-verify.py',
+    requiredSnippets: ['verified_screenshots', 'integrityWarning', 'with_budget'],
     forbiddenSnippets: [],
   },
 ])

@@ -21,3 +21,11 @@ Runs read-only `git merge-tree` probes across a list of branches (`Args={"branch
 ## 3. `ci-failure-diagnose.py`
 
 Diagnoses failing CI checks across one or more PRs (`Args={"prs": [42, 43], "forge": "github"}`) in strictly read-only mode, attributing root causes to `pr_defect`, `base_branch_poisoned`, or `transient_infra`.
+
+## 4. `auto-fix-and-verify.py`
+
+Self-contained stateful self-healing workflow (`Plan -> Targeted Fix & Verify -> Stateful Review`) supporting `Args={"worktree", "error_summary", "verify_cmd", "dry_run", "max_tokens", "max_seconds"}`. Demonstrates `await trajectory(tools=["run_command"], last=15)`, `with_budget`, a multi-turn `reviewer = agent(...)` handle cleaned up in `finally: del reviewer`, and `workflowTokens` telemetry.
+
+## 5. `targeted-e2e-verify.py`
+
+Self-contained targeted Playwright E2E and optional live browser visual verification workflow (`Args={"worktree", "specs", "routes", "base_url", "reference_image", "artifact_dir", "visual_check", "max_tokens", "max_seconds"}`). Stages `reference_image` into `browser_sandbox/references/` and verifies reported screenshots on disk (`verified_screenshots`, `missing_screenshots`, `integrityWarning`) alongside `with_budget` / `workflowTokens`.
