@@ -741,4 +741,8 @@ test('v1.5.0 red-team hardening: guard-secrets lexer, fail-closed, redaction, ta
   assert.equal(isUnboundedDumpCommand('FOO=1 cat big.log'), true);
   assert.equal(isUnboundedDumpCommand('cat big.log | head -n 10; echo ok'), false);
   assert.equal(isUnboundedDumpCommand('git diff --stat\ncat big.log'), true);
+  assert.equal(isUnboundedDumpCommand('dotnet test App.sln'), true);
+  assert.equal(isUnboundedDumpCommand('node --test foo.test.mjs'), true);
+  assert.equal(isUnboundedDumpCommand('go test ./...'), true);
+  assert.equal(isUnboundedDumpCommand('dotnet test --quiet'), false);
 });

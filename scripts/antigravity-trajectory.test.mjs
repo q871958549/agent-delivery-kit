@@ -186,6 +186,71 @@ test('dimension 1b: separates Orchestrator planner<->executor handoffs from manu
   assert.ok(!report.severeIssues.includes('model_switch_bust'))
 })
 
+test('disjoint post-compaction line slices are exempt and plan-mode denial emits exit_plan_mode advice', async () => {
+  const base = Date.parse('2026-01-10T10:00:00.000Z')
+  const report = await analyzeTrajectoryStream(
+    jsonLines([
+      {
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 0),
+        model: 'model-alpha',
+        input_tokens: 10000,
+        cache_read_tokens: 0,
+        tool_calls: [{ name: 'read_file', args: { Path: '/repo/big.js', StartLine: 1, EndLine: 100 } }],
+      },
+      { step_index: 1, type: 'GENERIC', content: 'slice 1' },
+      { step_index: 2, type: 'CHECKPOINT', content: 'compacted' },
+      {
+        step_index: 3,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 10),
+        model: 'model-alpha',
+        input_tokens: 5000,
+        cache_read_tokens: 5000,
+        tool_calls: [{ name: 'read_file', args: { Path: '/repo/big.js', StartLine: 101, EndLine: 200 } }],
+      },
+      { step_index: 4, type: 'GENERIC', content: 'slice 2' },
+      {
+        step_index: 5,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 20),
+        model: 'model-alpha',
+        input_tokens: 5000,
+        cache_read_tokens: 6000,
+        tool_calls: [{ name: 'edit_file', args: { Path: '/repo/a.js' } }],
+      },
+      { step_index: 6, type: 'GENERIC', status: 'ERROR', content: 'tool call denied: Plan mode is on' },
+      {
+        step_index: 7,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 25),
+        model: 'model-alpha',
+        input_tokens: 5000,
+        cache_read_tokens: 6500,
+        tool_calls: [{ name: 'edit_file', args: { Path: '/repo/a.js' } }],
+      },
+      { step_index: 8, type: 'GENERIC', status: 'ERROR', content: 'tool call denied: Plan mode is on' },
+      {
+        step_index: 9,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 30),
+        model: 'model-alpha',
+        input_tokens: 5000,
+        cache_read_tokens: 7000,
+        tool_calls: [{ name: 'edit_file', args: { Path: '/repo/a.js' } }],
+      },
+      { step_index: 10, type: 'GENERIC', status: 'ERROR', content: 'tool call denied: Plan mode is on' },
+    ]),
+  )
+
+  assert.equal(report.attribution.postCompactionDuplicateReads.count, 0)
+  assert.ok(report.prescriptions.triggers.includes('plan_mode_denial_retry'))
+  assert.ok(
+    report.prescriptions.operationalRules.some((r) => r.includes('exit_plan_mode')),
+  )
+})
+
 test('dimension 2: detects idleTtlBusts at exact 5-minute cliff across intervening USER_INPUT', async () => {
   const base = Date.parse('2026-01-10T10:00:00.000Z')
   const report = await analyzeTrajectoryStream(
