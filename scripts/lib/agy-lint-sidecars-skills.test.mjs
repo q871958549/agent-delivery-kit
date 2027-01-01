@@ -6,6 +6,7 @@ import test from 'node:test'
 
 import {
   DEFAULT_SKILL_MAX_BYTES,
+  DEFAULT_SKILL_MAX_DESC_BYTES,
   DEFAULT_SKILL_MAX_LINES,
   lintSidecarsAndSkills,
   RULES,
@@ -70,16 +71,18 @@ function makeValidSkill(bodyLines = 10, description = 'Use this skill when audit
   return `---\nname: release-audit\ndescription: ${description}\n---\n\n${body}\n`
 }
 
-test('exports rule metadata and defaults for SC001-SC003 and SK001-SK002', () => {
+test('exports rule metadata and defaults for SC001-SC003 and SK001-SK003', () => {
   assert.deepEqual(VALID_RESTART_POLICIES, ['always', 'on-failure', 'never'])
   assert.equal(DEFAULT_SKILL_MAX_LINES, 200)
   assert.equal(DEFAULT_SKILL_MAX_BYTES, 18 * 1024)
+  assert.equal(DEFAULT_SKILL_MAX_DESC_BYTES, 1200)
   for (const [id, severity] of [
     ['SC001', 'error'],
     ['SC002', 'error'],
     ['SC003', 'error'],
     ['SK001', 'error'],
     ['SK002', 'warn'],
+    ['SK003', 'warn'],
   ]) {
     assert.equal(RULES[id].id, id)
     assert.equal(RULES[id].severity, severity)
@@ -354,6 +357,28 @@ test('SK002 warns on >200 lines or >18KB without references/ split and placehold
     const strictReport = lintSidecarsAndSkills(dir, { strict: true })
     assert.equal(strictReport.ok, false)
     assert.deepEqual(rulesOf(strictReport), ['SK002', 'SK002', 'SK002', 'SK002'])
+  })
+})
+
+test('SK003 warns on verbose skill descriptions exceeding index budget and respects override', () => {
+  withTempDir((dir) => {
+    const longDesc = 'Use this skill when auditing services. ' + 'A'.repeat(1200)
+    writeText(dir, 'skills/verbose/SKILL.md', makeValidSkill(5, longDesc))
+    writeText(dir, 'skills/concise/SKILL.md', makeValidSkill(5, 'Concise skill description.'))
+
+    const report = lintSidecarsAndSkills(dir)
+    assert.equal(report.ok, true)
+    assert.deepEqual(
+      report.findings.map((f) => [f.file, f.ruleId, f.severity]),
+      [['skills/verbose/SKILL.md', 'SK003', 'warn']],
+    )
+
+    const strictReport = lintSidecarsAndSkills(dir, { strict: true })
+    assert.equal(strictReport.ok, false)
+
+    const customReport = lintSidecarsAndSkills(dir, { maxSkillDescBytes: 2000 })
+    assert.equal(customReport.ok, true)
+    assert.equal(customReport.counts.warn, 0)
   })
 })
 

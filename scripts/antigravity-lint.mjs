@@ -3,7 +3,7 @@
 // Aggregates:
 //   - scripts/lib/agy-lint-hooks.mjs (HK001-HK008)
 //   - scripts/lib/agy-lint-plugins-mcp.mjs (PL001-PL004, MC001, JS001)
-//   - scripts/lib/agy-lint-sidecars-skills.mjs (SC001-SC003, SK001-SK002)
+//   - scripts/lib/agy-lint-sidecars-skills.mjs (SC001-SC003, SK001-SK003)
 //   - scripts/workflow-lint.mjs (WF001-WF008)
 //   - check-agent-context-budget.mjs Antigravity 20K rules budget (RB001-RB002)
 
@@ -63,6 +63,7 @@ export const REMEDIATION_BY_RULE = Object.freeze({
   SC003: 'Replace wildcard or overly broad access_grants entries with narrowly scoped command/read_file/write_file/mcp/read_url/execute_url grants.',
   SK001: 'Add YAML frontmatter delimited by "---" with non-empty "name" and "description" fields to SKILL.md.',
   SK002: 'Replace template placeholder descriptions and move bulky SKILL.md guidance into references/ files.',
+  SK003: 'Trim SKILL.md frontmatter description below 1,200 UTF-8 bytes to keep always-on skill index overhead lean.',
   WF001: 'Fix Python syntax errors (top-level await is supported in run_workflow scripts).',
   WF002: 'Remove relative or local module imports from run_workflow scripts; keep each workflow script self-contained.',
   WF003: 'Provide an explicit output schema argument on every agent() call.',
@@ -489,7 +490,7 @@ export function lintAntigravity(targetDir = process.cwd(), options = {}) {
   const pmFindings = (pmRes.findings || []).map((f) => normalizeFinding(absDir, 'pluginsAndMcp', f))
   const pmCounts = countBySeverity(pmFindings)
 
-  // 3. Sidecars & Skills (SC001-SC003, SK001-SK002)
+  // 3. Sidecars & Skills (SC001-SC003, SK001-SK003)
   const ssRes = lintSidecarsAndSkills(absDir, { strict, maxDepth })
   const ssFindings = (ssRes.findings || []).map((f) => normalizeFinding(absDir, 'sidecarsAndSkills', f))
   const ssCounts = countBySeverity(ssFindings)
