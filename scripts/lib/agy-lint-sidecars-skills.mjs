@@ -8,6 +8,7 @@ import { parseJsonc } from './agy-lint-plugins-mcp.mjs'
 export const VALID_RESTART_POLICIES = Object.freeze(['always', 'on-failure', 'never'])
 export const DEFAULT_SKILL_MAX_LINES = 200
 export const DEFAULT_SKILL_MAX_BYTES = 18 * 1024
+export const DEFAULT_SKILL_MAX_DESC_BYTES = 1200
 
 export const RULES = Object.freeze({
   SC001: Object.freeze({
@@ -34,6 +35,11 @@ export const RULES = Object.freeze({
     id: 'SK002',
     severity: 'warn',
     title: 'SKILL.md should split large bodies into references/ and replace placeholder descriptions',
+  }),
+  SK003: Object.freeze({
+    id: 'SK003',
+    severity: 'warn',
+    title: 'SKILL.md frontmatter description should stay concise to limit always-on index token tax',
   }),
 })
 
@@ -713,6 +719,19 @@ function lintSkillFile(fullPath, rootDir, options, emit) {
         descField.line,
         `SKILL.md description still looks like a template placeholder: ${JSON.stringify(descField.value)}`,
       )
+    } else {
+      const maxDescBytes = Number.isFinite(options.maxSkillDescBytes)
+        ? options.maxSkillDescBytes
+        : DEFAULT_SKILL_MAX_DESC_BYTES
+      const descBytes = Buffer.byteLength(descField.value, 'utf8')
+      if (descBytes > maxDescBytes) {
+        emit(
+          'SK003',
+          file,
+          descField.line,
+          `SKILL.md description exceeds always-on index budget (${descBytes} bytes > ${maxDescBytes} bytes); tighten trigger summary`,
+        )
+      }
     }
   }
 
