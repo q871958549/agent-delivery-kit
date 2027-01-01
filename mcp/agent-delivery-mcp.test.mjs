@@ -103,6 +103,14 @@ test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规
     listResp.result.tools.map((t) => t.name),
     TOOLS.map((t) => t.name),
   )
+  for (const tool of listResp.result.tools) {
+    assert.deepEqual(tool.annotations, {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    }, `expected read-only annotations on ${tool.name}`)
+  }
 
   const unknownToolResp = await handleRpcMessage({
     jsonrpc: '2.0',
