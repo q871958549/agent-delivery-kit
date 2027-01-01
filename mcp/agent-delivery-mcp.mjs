@@ -206,23 +206,13 @@ const READ_ONLY_LOCAL_ANNOTATIONS = Object.freeze({
 export const TOOLS = [
   {
     name: 'check_agent_context_budget',
-    description:
-      'Audit auto-loaded AI instruction files (AGENTS.md, CLAUDE.md, .claude/rules/*.md) against byte caps and rule-pool watermarks.',
+    description: 'Audit AI rule files against byte and 20K-token budgets.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Absolute path to target Git repository root.',
-        },
-        includeAntigravity: {
-          type: 'boolean',
-          description: 'Also audit Antigravity native files (GEMINI.md, AGENTS.md, .agents/rules/*.md, .agents/skills.json, .agents/plugins.json) against the 24,000-byte per-file truncation cap and 20,000-token defaultRulesBudget watermark.',
-        },
-        strictAntigravityTokens: {
-          type: 'boolean',
-          description: 'Treat estimated always-on tokens exceeding defaultRulesBudget (20,000) as a hard failure (ok=false) instead of a demotion warning.',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
+        includeAntigravity: { type: 'boolean', description: 'Include 24KB/20K Antigravity rules.' },
+        strictAntigravityTokens: { type: 'boolean', description: 'Fail when >20K tokens.' },
       },
       required: ['repoRoot'],
       additionalProperties: false,
@@ -231,15 +221,11 @@ export const TOOLS = [
   },
   {
     name: 'check_repo_hygiene',
-    description:
-      'Check tracked docs/ and scripts/ against anti-bloat hygiene ratchets (no root dated audit docs, oversized binaries, or unprefixed top-level scripts).',
+    description: 'Check docs/ and scripts/ anti-bloat hygiene ratchets.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Absolute path to target Git repository root.',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
       },
       required: ['repoRoot'],
       additionalProperties: false,
@@ -248,23 +234,13 @@ export const TOOLS = [
   },
   {
     name: 'classify_ef_migrations',
-    description:
-      'Classify Entity Framework Core C# migration changes between baseRef and headRef into L0 (none), L1 (online additive), or L2 (blocking schema change).',
+    description: 'Classify EF Core migrations (L0/L1/L2) between Git refs.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Absolute path to target Git repository root.',
-        },
-        baseRef: {
-          type: 'string',
-          description: 'Base Git ref or commit SHA (e.g. origin/main).',
-        },
-        headRef: {
-          type: 'string',
-          description: 'Head Git ref or commit SHA (defaults to HEAD).',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
+        baseRef: { type: 'string', description: 'Base ref/SHA.' },
+        headRef: { type: 'string', description: 'Head ref/SHA.' },
       },
       required: ['repoRoot', 'baseRef'],
       additionalProperties: false,
@@ -273,23 +249,13 @@ export const TOOLS = [
   },
   {
     name: 'classify_infra_surface',
-    description:
-      'Classify infrastructure / Dockerfile / deployment changes between baseRef and headRef into I0 (none), I1 (build-stage only), or I2 (runtime-affecting).',
+    description: 'Classify infra/Dockerfile changes (I0/I1/I2) between Git refs.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Absolute path to target Git repository root.',
-        },
-        baseRef: {
-          type: 'string',
-          description: 'Base Git ref or commit SHA (e.g. origin/main).',
-        },
-        headRef: {
-          type: 'string',
-          description: 'Head Git ref or commit SHA (defaults to HEAD).',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
+        baseRef: { type: 'string', description: 'Base ref/SHA.' },
+        headRef: { type: 'string', description: 'Head ref/SHA.' },
       },
       required: ['repoRoot', 'baseRef'],
       additionalProperties: false,
@@ -298,23 +264,13 @@ export const TOOLS = [
   },
   {
     name: 'assess_change_risk',
-    description:
-      'Run combined EF Core migration and infrastructure surface classification between baseRef and headRef to determine whether unattended auto-deploy is eligible.',
+    description: 'Assess combined EF migration and infra auto-deploy risk.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Absolute path to target Git repository root.',
-        },
-        baseRef: {
-          type: 'string',
-          description: 'Base Git ref or commit SHA (e.g. origin/main).',
-        },
-        headRef: {
-          type: 'string',
-          description: 'Head Git ref or commit SHA (defaults to HEAD).',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
+        baseRef: { type: 'string', description: 'Base ref/SHA.' },
+        headRef: { type: 'string', description: 'Head ref/SHA.' },
       },
       required: ['repoRoot', 'baseRef'],
       additionalProperties: false,
@@ -323,43 +279,17 @@ export const TOOLS = [
   },
   {
     name: 'verify_pre_ack_ticket',
-    description:
-      'Verify an HMAC-SHA256 pre-ack release approval ticket against target SHA and approved migration/infrastructure file lists (fail-closed, read-only).',
+    description: 'Verify HMAC-SHA256 pre-ack release ticket (read-only).',
     inputSchema: {
       type: 'object',
       properties: {
-        ticketPath: {
-          type: 'string',
-          description: 'Absolute or workspace-relative path to the pre-ack JSON ticket file.',
-        },
-        expectedSha: {
-          type: 'string',
-          description: 'Expected 40-char Git commit SHA bound to the approval ticket.',
-        },
-        requiredInfraFiles: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'List of changed infrastructure files requiring pre-ack coverage.',
-        },
-        requiredMigrationFiles: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'List of changed EF Core migration files requiring pre-ack coverage.',
-        },
-        hmacKeyFile: {
-          type: 'string',
-          description: 'Path to file containing the verification HMAC key (or use HAN_PREACK_HMAC_KEY_FILE / HAN_PREACK_HMAC_KEY env vars).',
-        },
-        allowedRoot: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 4096,
-          description: 'Optional allowed directory root confining ticketPath and hmacKeyFile after realpath resolution (defaults to AGENT_DELIVERY_PREACK_ROOT or cwd).',
-        },
-        requireSignature: {
-          type: 'boolean',
-          description: 'Enforce schemaVersion 2 HMAC-SHA256 signature verification.',
-        },
+        ticketPath: { type: 'string', description: 'Ticket JSON path.' },
+        expectedSha: { type: 'string', description: 'Expected 40-char SHA.' },
+        requiredInfraFiles: { type: 'array', items: { type: 'string' }, description: 'Required infra files.' },
+        requiredMigrationFiles: { type: 'array', items: { type: 'string' }, description: 'Required migration files.' },
+        hmacKeyFile: { type: 'string', description: 'HMAC key file path.' },
+        allowedRoot: { type: 'string', minLength: 1, maxLength: 4096, description: 'Allowed path root.' },
+        requireSignature: { type: 'boolean', description: 'Require v2 HMAC signature.' },
       },
       required: ['ticketPath'],
       additionalProperties: false,
@@ -368,50 +298,33 @@ export const TOOLS = [
   },
   {
     name: 'plan_speculative_merge_train',
-    description:
-      'Plan a conflict-free speculative batch merge train offline via git merge-tree over candidate PR refs/SHAs (read-only working tree, no network fetch).',
+    description: 'Plan conflict-free batch merge train offline via merge-tree.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Absolute path to target Git repository root.',
-        },
-        baseRef: {
-          type: 'string',
-          description: 'Base Git ref or commit SHA (e.g. main or master).',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
+        baseRef: { type: 'string', description: 'Base ref/SHA.' },
         candidates: {
           type: 'array',
-          description: 'Candidate pull requests to pack into a conflict-free merge train.',
+          description: 'Candidate PRs.',
           items: {
             type: 'object',
             properties: {
-              number: { type: 'integer', minimum: 1, description: 'Pull request number.' },
-              title: { type: 'string', description: 'Optional PR title.' },
-              headRef: { type: 'string', description: 'Branch/ref name (used if headSha omitted).' },
-              headSha: { type: 'string', description: '40-char commit SHA (optional if headRef given).' },
-              isDraft: { type: 'boolean', description: 'Whether the PR is a draft.' },
-              labels: { type: 'array', items: { type: 'string' }, description: 'PR labels.' },
-              gateState: {
-                type: 'string',
-                description: 'Gate state: ready (or green), running, stale_base, failing.',
-              },
-              staleBase: { type: 'boolean', description: 'Whether PR base branch is stale.' },
+              number: { type: 'integer', minimum: 1 },
+              title: { type: 'string' },
+              headRef: { type: 'string' },
+              headSha: { type: 'string' },
+              isDraft: { type: 'boolean' },
+              labels: { type: 'array', items: { type: 'string' } },
+              gateState: { type: 'string' },
+              staleBase: { type: 'boolean' },
             },
             required: ['number'],
             additionalProperties: false,
           },
         },
-        maxBatchSize: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Maximum PRs packed into a single merge train (default 6).',
-        },
-        speculative: {
-          type: 'boolean',
-          description: 'Include speculative planning for running/stale_base candidates (default true).',
-        },
+        maxBatchSize: { type: 'integer', minimum: 1 },
+        speculative: { type: 'boolean' },
       },
       required: ['repoRoot', 'baseRef', 'candidates'],
       additionalProperties: false,
@@ -420,19 +333,12 @@ export const TOOLS = [
   },
   {
     name: 'lint_antigravity_customizations',
-    description:
-      'Read-only full-stack static linter for Antigravity hooks.json, plugin.json, mcp_config.json, skills.json/plugins.json, sidecar.json, SKILL.md, run_workflow Python scripts, and 20K/24KB rules context budget.',
+    description: 'Static linter for Antigravity hooks, plugins, MCP, skills, workflows, and budgets.',
     inputSchema: {
       type: 'object',
       properties: {
-        targetDir: {
-          type: 'string',
-          description: 'Optional path to repository root, .agents/, plugin directory, or Antigravity config root (defaults to current working directory).',
-        },
-        strict: {
-          type: 'boolean',
-          description: 'Treat warnings as failures (ok=false, exitCode=1).',
-        },
+        targetDir: { type: 'string', description: 'Repo or config dir.' },
+        strict: { type: 'boolean', description: 'Fail on warnings.' },
       },
       additionalProperties: false,
     },
@@ -440,35 +346,15 @@ export const TOOLS = [
   },
   {
     name: 'plan_antigravity_migration',
-    description:
-      'Read-only dry-run migration planner analyzing bloated legacy rule files (CLAUDE.md/.cursorrules/.windsurfrules/AGENTS.md), .agent/workflows/*.md, hooks.json, and plugin.json to propose progressive-disclosure splitting into AGENTS.md + .agents/ without writing to disk.',
+    description: 'Dry-run planner to split bloated legacy rules into AGENTS.md + .agents/.',
     inputSchema: {
       type: 'object',
       properties: {
-        targetDir: {
-          type: 'string',
-          description: 'Optional path to target repository root (defaults to current working directory).',
-        },
-        bloatThresholdBytes: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional byte threshold above which a rule file is flagged for splitting (default 10240).',
-        },
-        hardCapBytes: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional per-file hard truncation cap in bytes (default 24000).',
-        },
-        slimTargetBytes: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional target byte cap for slimmed root AGENTS.md (default 3800).',
-        },
-        inlineSectionLimitBytes: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional max bytes kept inline for a single section (default 900).',
-        },
+        targetDir: { type: 'string', description: 'Repo root.' },
+        bloatThresholdBytes: { type: 'integer', minimum: 1 },
+        hardCapBytes: { type: 'integer', minimum: 1 },
+        slimTargetBytes: { type: 'integer', minimum: 1 },
+        inlineSectionLimitBytes: { type: 'integer', minimum: 1 },
       },
       additionalProperties: false,
     },
@@ -476,29 +362,14 @@ export const TOOLS = [
   },
   {
     name: 'diagnose_antigravity_setup',
-    description:
-      'Read-only unified 0-100 Antigravity workspace health & maturity doctor aggregating rules budget (25), .antigravityignore depth-3 isolation (20), agy-lint customization contracts (25), workflow-lint Python safety (15), and pure-local <50ms MCP transport/binary readiness (15), returning S/A/B/C/D grades and ROI-sorted recommendedActions.',
+    description: 'Read-only 0-100 workspace health doctor (S/A/B/C/D + recommendedActions).',
     inputSchema: {
       type: 'object',
       properties: {
-        targetDir: {
-          type: 'string',
-          minLength: 1,
-          description: 'Optional path to target workspace directory (defaults to current working directory).',
-        },
-        strict: {
-          type: 'boolean',
-          description: 'Treat warnings as failures (ok=false, exitCode=1).',
-        },
-        strictAntigravityTokens: {
-          type: 'boolean',
-          description: 'Treat estimated always-on tokens exceeding defaultRulesBudget (20,000) as a hard error.',
-        },
-        maxDepth: {
-          type: 'integer',
-          minimum: 0,
-          description: 'Optional max directory scan depth for rules/configs/workflows (default 6; ignore audit fixed at 3).',
-        },
+        targetDir: { type: 'string', minLength: 1, description: 'Workspace dir.' },
+        strict: { type: 'boolean', description: 'Fail on warnings.' },
+        strictAntigravityTokens: { type: 'boolean', description: 'Fail when >20K tokens.' },
+        maxDepth: { type: 'integer', minimum: 0, description: 'Max scan depth.' },
       },
       additionalProperties: false,
     },
@@ -507,27 +378,14 @@ export const TOOLS = [
   {
     name: 'open_delivery_cockpit',
     title: 'Delivery Governance',
-    description:
-      'Open the interactive Delivery Governance MCP App cockpit (aux pane or global sidebar). All arguments are optional; calling with {} audits the current working directory for context budget, Antigravity 20K rules pool, .antigravityignore coverage, and repo hygiene ratchet.',
+    description: 'Open Delivery Governance MCP App cockpit.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Optional absolute path to target repository root (defaults to current working directory).',
-        },
-        strictAntigravityTokens: {
-          type: 'boolean',
-          description: 'Treat estimated always-on tokens exceeding defaultRulesBudget (20,000) as a hard error.',
-        },
-        baseRef: {
-          type: 'string',
-          description: 'Optional base Git ref/SHA to include live EF/infra change risk assessment.',
-        },
-        headRef: {
-          type: 'string',
-          description: 'Optional head Git ref/SHA (defaults to HEAD when baseRef is provided).',
-        },
+        repoRoot: { type: 'string', description: 'Git repo root.' },
+        strictAntigravityTokens: { type: 'boolean' },
+        baseRef: { type: 'string' },
+        headRef: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -547,27 +405,14 @@ export const TOOLS = [
   {
     name: 'cockpit_refresh_audit',
     title: 'Refresh Governance Audit',
-    description:
-      'App-only tool invoked by the Delivery Governance MCP App cockpit to refresh audit metrics and optional live Git diff risk assessment.',
+    description: 'App-only cockpit audit refresh.',
     inputSchema: {
       type: 'object',
       properties: {
-        repoRoot: {
-          type: 'string',
-          description: 'Optional absolute path to target repository root (defaults to current working directory).',
-        },
-        strictAntigravityTokens: {
-          type: 'boolean',
-          description: 'Treat estimated always-on tokens exceeding defaultRulesBudget (20,000) as a hard error.',
-        },
-        baseRef: {
-          type: 'string',
-          description: 'Optional base Git ref/SHA to include live EF/infra change risk assessment.',
-        },
-        headRef: {
-          type: 'string',
-          description: 'Optional head Git ref/SHA (defaults to HEAD when baseRef is provided).',
-        },
+        repoRoot: { type: 'string' },
+        strictAntigravityTokens: { type: 'boolean' },
+        baseRef: { type: 'string' },
+        headRef: { type: 'string' },
       },
       additionalProperties: false,
     },
@@ -581,57 +426,19 @@ export const TOOLS = [
   {
     name: 'audit_conversation_trajectory',
     title: 'Audit Conversation Trajectory',
-    description:
-      'Read-only streaming forensics engine for Antigravity transcript.jsonl files. Computes weighted KV-cache hit %, 4-dimension cache-bust attribution, self-correction retry spirals, Top-N token spike steps, and executable prescriptions in bounded memory.',
+    description: 'Streaming forensics for transcript.jsonl cache hits, busts, spirals, and spikes.',
     inputSchema: {
       type: 'object',
       properties: {
-        transcriptPath: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 4096,
-          description: 'Absolute or relative path to a regular .jsonl transcript file.',
-        },
-        allowedRoot: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 4096,
-          description: 'Optional directory root confining transcriptPath after realpath resolution.',
-        },
-        idleTtlMinutes: {
-          type: 'number',
-          minimum: 0.01,
-          description: 'Optional idle TTL cliff threshold in minutes (default 5).',
-        },
-        largeOutputBytes: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional large tool-output threshold in UTF-8 bytes (default 20480).',
-        },
-        lookaheadSteps: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional post-output compaction lookahead steps (default 3).',
-        },
-        topSpikes: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional number of top token spike steps to return (default 5).',
-        },
-        retrySpiralThreshold: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional consecutive failure threshold for retry spirals (default 3).',
-        },
-        maxSamples: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Optional maximum sample records retained per category (default 25).',
-        },
-        strict: {
-          type: 'boolean',
-          description: 'Mark severe cache/loop findings with exitCode=2.',
-        },
+        transcriptPath: { type: 'string', minLength: 1, maxLength: 4096, description: '.jsonl path.' },
+        allowedRoot: { type: 'string', minLength: 1, maxLength: 4096 },
+        idleTtlMinutes: { type: 'number', minimum: 0.01 },
+        largeOutputBytes: { type: 'integer', minimum: 1 },
+        lookaheadSteps: { type: 'integer', minimum: 1 },
+        topSpikes: { type: 'integer', minimum: 1 },
+        retrySpiralThreshold: { type: 'integer', minimum: 1 },
+        maxSamples: { type: 'integer', minimum: 1 },
+        strict: { type: 'boolean' },
       },
       required: ['transcriptPath'],
       additionalProperties: false,
@@ -641,52 +448,18 @@ export const TOOLS = [
   {
     name: 'query_sandboxed_output',
     title: 'Query Sandboxed Output',
-    description:
-      'Read-only search, exact line slicing, and stats lookup over command outputs indexed by agy-sandbox (node:sqlite FTS5 with pure-JS JSONL BM25 fallback).',
+    description: 'Search, slice, or stats over agy-sandbox indexed command outputs.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: {
-          type: 'string',
-          description: 'Operation mode: "search", "slice", or "stats".',
-        },
-        runId: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 128,
-          description: 'Sandbox run identifier (required for search and slice).',
-        },
-        query: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 512,
-          description: 'Search query text (required for search).',
-        },
-        startLine: {
-          type: 'integer',
-          minimum: 1,
-          description: '1-based start line (required for slice).',
-        },
-        endLine: {
-          type: 'integer',
-          minimum: 1,
-          description: '1-based inclusive end line (required for slice).',
-        },
-        limit: {
-          type: 'integer',
-          minimum: 1,
-          description: 'Maximum search matches or stats runs returned.',
-        },
-        sandboxDir: {
-          type: 'string',
-          minLength: 1,
-          maxLength: 4096,
-          description: 'Optional sandbox storage directory (defaults to AGENT_DELIVERY_SANDBOX_DIR or OS temp dir).',
-        },
-        backend: {
-          type: 'string',
-          description: 'Optional backend filter: "auto", "sqlite", or "jsonl".',
-        },
+        action: { type: 'string', description: 'search | slice | stats.' },
+        runId: { type: 'string', minLength: 1, maxLength: 128 },
+        query: { type: 'string', minLength: 1, maxLength: 512 },
+        startLine: { type: 'integer', minimum: 1 },
+        endLine: { type: 'integer', minimum: 1 },
+        limit: { type: 'integer', minimum: 1 },
+        sandboxDir: { type: 'string', minLength: 1, maxLength: 4096 },
+        backend: { type: 'string' },
       },
       required: ['action'],
       additionalProperties: false,
