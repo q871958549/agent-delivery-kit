@@ -709,6 +709,13 @@ function finalizeReport(state, meta) {
       shareOfUncachedPct: pctOfUncached(state.modelSwitches.rebuiltUncachedTokens),
       samples: state.modelSwitches.samples,
     },
+    orchestratorHandoffBusts: {
+      count: state.orchestratorHandoffs.count,
+      confirmedDropCount: state.orchestratorHandoffs.confirmedDropCount,
+      rebuiltUncachedTokens: state.orchestratorHandoffs.rebuiltUncachedTokens,
+      shareOfUncachedPct: pctOfUncached(state.orchestratorHandoffs.rebuiltUncachedTokens),
+      samples: state.orchestratorHandoffs.samples,
+    },
     idleTtlBusts: {
       count: state.idleTtls.count,
       thresholdMs: idleTtlMs,
@@ -894,7 +901,9 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
     prevCacheableTsMs: null,
     prevCacheablePromptTokens: 0,
     prevCacheableHitPct: null,
+    hasOrchestratorSignal: false,
     modelSwitches: { count: 0, confirmedDropCount: 0, rebuiltUncachedTokens: 0, samples: [] },
+    orchestratorHandoffs: { count: 0, confirmedDropCount: 0, rebuiltUncachedTokens: 0, samples: [] },
     idleTtls: { count: 0, coldDropCount: 0, rebuiltUncachedTokens: 0, maxGapMs: 0, samples: [] },
     compactionEpoch: 0,
     compactions: { count: 0, explicit: 0, tokenCliff: 0, samples: [] },
@@ -1155,21 +1164,46 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
           m.totalPromptTokens += tok.totalPromptTokens
         }
 
-        // Dimension ①: Model switch busts
+        // Detect Orchestrator planner<->executor sessions
+        if (
+          (model && model.toLowerCase().includes('orchestrator')) ||
+          toolCalls.some((tc) => tc.name === 'exit_plan_mode' || tc.name === 'enter_plan_mode')
+        ) {
+          state.hasOrchestratorSignal = true
+        }
+
+        // Dimension ①: Model switch busts (separate legitimate Orchestrator handoffs)
         const modelSwitched = Boolean(model && state.prevModel !== null && model !== state.prevModel)
+        const isOrchPair = (a, b) => {
+          const la = String(a || '').toLowerCase()
+          const lb = String(b || '').toLowerCase()
+          const isExec = (s) => s.includes('helium') || s.includes('hydrogen')
+          const isPlan = (s) =>
+            s.includes('neon') ||
+            s.includes('carbon') ||
+            s.includes('pro') ||
+            s.includes('opus') ||
+            s.includes('sonnet')
+          return (isExec(la) && isPlan(lb)) || (isPlan(la) && isExec(lb)) || (isExec(la) && isExec(lb))
+        }
         if (modelSwitched) {
-          state.modelSwitches.count += 1
-          state.modelSwitches.rebuiltUncachedTokens += tok.uncachedInputTokens
           const confirmedDrop =
             tok.uncachedInputTokens > 0 &&
             (state.prevCacheableHitPct === null ||
               stepCacheHitPct === null ||
               stepCacheHitPct < state.prevCacheableHitPct ||
               stepCacheHitPct < 50)
-          if (confirmedDrop) state.modelSwitches.confirmedDropCount += 1
-          stepLikelyCause = 'model_switch'
-          if (state.modelSwitches.samples.length < maxSamples) {
-            state.modelSwitches.samples.push({
+          const bucket =
+            state.hasOrchestratorSignal && isOrchPair(state.prevModel, model)
+              ? state.orchestratorHandoffs
+              : state.modelSwitches
+          bucket.count += 1
+          bucket.rebuiltUncachedTokens += tok.uncachedInputTokens
+          if (confirmedDrop) bucket.confirmedDropCount += 1
+          stepLikelyCause =
+            bucket === state.orchestratorHandoffs ? 'orchestrator_handoff' : 'model_switch'
+          if (bucket.samples.length < maxSamples) {
+            bucket.samples.push({
               stepIndex,
               createdAt,
               fromModel: state.prevModel,
@@ -1500,6 +1534,7 @@ export function formatTrajectoryReport(report) {
     '',
     'Four-Dimension Cache-Bust Attribution:',
     `  1. modelSwitchBusts: ${a.modelSwitchBusts.count} (confirmedDrops=${a.modelSwitchBusts.confirmedDropCount}, rebuilt=${a.modelSwitchBusts.rebuiltUncachedTokens} tok, ${a.modelSwitchBusts.shareOfUncachedPct}%)`,
+    `     orchestratorHandoffBusts: ${a.orchestratorHandoffBusts?.count ?? 0} (rebuilt=${a.orchestratorHandoffBusts?.rebuiltUncachedTokens ?? 0} tok)`,
     `  2. idleTtlBusts (>=${round2(a.idleTtlBusts.thresholdMs / 60000)}m): ${a.idleTtlBusts.count} (coldDrops=${a.idleTtlBusts.coldDropCount}, rebuilt=${a.idleTtlBusts.rebuiltUncachedTokens} tok, ${a.idleTtlBusts.shareOfUncachedPct}%)`,
     `  3. postCompactionDuplicateReads: ${a.postCompactionDuplicateReads.count} (uniqueFiles=${a.postCompactionDuplicateReads.uniqueFilesReRead}, compactions=${a.postCompactionDuplicateReads.compactionCount})`,
     `  4. largeToolOutputs20Kb (>=${Math.round(a.largeToolOutputs20Kb.thresholdBytes / 1024)}KB): ${a.largeToolOutputs20Kb.count} (compactionIn${a.largeToolOutputs20Kb.lookaheadSteps}Steps=${a.largeToolOutputs20Kb.followedByCompactionInWindow}, lift=${liftLabel})`,

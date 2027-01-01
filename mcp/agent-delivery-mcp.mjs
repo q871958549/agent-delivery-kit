@@ -196,6 +196,13 @@ export const RESOURCES = [
   },
 ]
 
+const READ_ONLY_LOCAL_ANNOTATIONS = Object.freeze({
+  readOnlyHint: true,
+  destructiveHint: false,
+  idempotentHint: true,
+  openWorldHint: false,
+})
+
 export const TOOLS = [
   {
     name: 'check_agent_context_budget',
@@ -220,6 +227,7 @@ export const TOOLS = [
       required: ['repoRoot'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'check_repo_hygiene',
@@ -236,6 +244,7 @@ export const TOOLS = [
       required: ['repoRoot'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'classify_ef_migrations',
@@ -260,6 +269,7 @@ export const TOOLS = [
       required: ['repoRoot', 'baseRef'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'classify_infra_surface',
@@ -284,6 +294,7 @@ export const TOOLS = [
       required: ['repoRoot', 'baseRef'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'assess_change_risk',
@@ -308,6 +319,7 @@ export const TOOLS = [
       required: ['repoRoot', 'baseRef'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'verify_pre_ack_ticket',
@@ -352,6 +364,7 @@ export const TOOLS = [
       required: ['ticketPath'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'plan_speculative_merge_train',
@@ -403,6 +416,7 @@ export const TOOLS = [
       required: ['repoRoot', 'baseRef', 'candidates'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'lint_antigravity_customizations',
@@ -422,6 +436,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'plan_antigravity_migration',
@@ -457,6 +472,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'diagnose_antigravity_setup',
@@ -486,6 +502,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'open_delivery_cockpit',
@@ -514,6 +531,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     _meta: {
       ui: {
         resourceUri: COCKPIT_RESOURCE_URI,
@@ -553,6 +571,7 @@ export const TOOLS = [
       },
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
     _meta: {
       ui: {
         visibility: ['app'],
@@ -617,6 +636,7 @@ export const TOOLS = [
       required: ['transcriptPath'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
   {
     name: 'query_sandboxed_output',
@@ -671,6 +691,7 @@ export const TOOLS = [
       required: ['action'],
       additionalProperties: false,
     },
+    annotations: READ_ONLY_LOCAL_ANNOTATIONS,
   },
 ]
 

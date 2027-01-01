@@ -145,6 +145,47 @@ test('dimension 1: detects mid-session modelSwitchBusts and ignores missing mode
   assert.equal(report.modelBreakdown.length, 2)
 })
 
+test('dimension 1b: separates Orchestrator planner<->executor handoffs from manual model switches', async () => {
+  const base = Date.parse('2026-01-10T10:00:00.000Z')
+  const report = await analyzeTrajectoryStream(
+    jsonLines([
+      {
+        step_index: 0,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 0),
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 20000,
+        cache_read_tokens: 0,
+        output_tokens: 100,
+        tool_calls: [{ name: 'exit_plan_mode', args: { plan: 'execute' } }],
+      },
+      {
+        step_index: 1,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 15),
+        model: 'gemini-4-hydrogen-xhigh',
+        input_tokens: 18000,
+        cache_read_tokens: 2000,
+        output_tokens: 100,
+      },
+      {
+        step_index: 2,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, 30),
+        model: 'gemini-4-neon-xhigh',
+        input_tokens: 19000,
+        cache_read_tokens: 1000,
+        output_tokens: 100,
+      },
+    ]),
+  )
+
+  assert.equal(report.attribution.modelSwitchBusts.count, 0)
+  assert.equal(report.attribution.orchestratorHandoffBusts.count, 2)
+  assert.ok(!report.prescriptions.triggers.includes('mid_session_model_switch'))
+  assert.ok(!report.severeIssues.includes('model_switch_bust'))
+})
+
 test('dimension 2: detects idleTtlBusts at exact 5-minute cliff across intervening USER_INPUT', async () => {
   const base = Date.parse('2026-01-10T10:00:00.000Z')
   const report = await analyzeTrajectoryStream(

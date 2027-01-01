@@ -17,11 +17,19 @@ class DesktopMcpTests(unittest.TestCase):
         self.assertIsNone(desktop_mcp.handle_jsonrpc({"jsonrpc": "2.0", "method": "notifications/initialized"}))
 
         list_resp = desktop_mcp.handle_jsonrpc({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
-        tool_names = [t["name"] for t in list_resp["result"]["tools"]]
+        tools = list_resp["result"]["tools"]
+        tool_names = [t["name"] for t in tools]
         self.assertEqual(
             tool_names,
             ["desktop_session_info", "list_desktop_apps", "launch_app", "open_file_or_folder"],
         )
+        by_name = {t["name"]: t["annotations"] for t in tools}
+        self.assertTrue(by_name["desktop_session_info"]["readOnlyHint"])
+        self.assertTrue(by_name["list_desktop_apps"]["readOnlyHint"])
+        self.assertFalse(by_name["launch_app"]["readOnlyHint"])
+        self.assertFalse(by_name["open_file_or_folder"]["readOnlyHint"])
+        for ann in by_name.values():
+            self.assertFalse(ann["destructiveHint"])
 
     def test_collect_apps_prioritizes_exact_and_shortcut_and_skips_uninstallers(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -543,6 +543,12 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
         "name": "desktop_session_info",
         "description": "Inspect Windows desktop session/WindowStation status and check if the interactive HTTP bridge is active.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     },
     {
         "name": "list_desktop_apps",
@@ -554,6 +560,12 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 40},
             },
             "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
         },
     },
     {
@@ -568,6 +580,12 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             "required": ["name_or_path"],
             "additionalProperties": False,
         },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
+        },
     },
     {
         "name": "open_file_or_folder",
@@ -580,6 +598,12 @@ TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
             "required": ["path"],
             "additionalProperties": False,
+        },
+        "annotations": {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": False,
+            "openWorldHint": False,
         },
     },
 ]
