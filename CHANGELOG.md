@@ -2,6 +2,19 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.2] - 2027-01-01
+
+### Added
+- **Zero-Touch Auto-Release Pipeline (`.github/workflows/release.yml`)**: Automatically tags and publishes a GitHub Release whenever `main` advances to a new verified semver version (triggered on `push`, `PR Merge Refinery` completion, or `workflow_dispatch`), with strict cross-manifest version checks, test/sanitization gates, and idempotent tag/release creation.
+- **MCP Tool Annotations (PR #7)**: Added standard `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` annotations to all 14 read-only tools in `mcp/agent-delivery-mcp.mjs` and all 4 tools in `desktop-launcher` (`desktop_mcp.py`).
+- **Disjoint Line-Slice Exemption & Plan-Mode Denial Guidance (PR #8)**: Exempted non-overlapping post-compaction `StartLine`/`EndLine` slices from `postCompactionDuplicateReads`, preserved `plan mode is on` / `tool call denied` details inside `detectToolFailure`, and emitted `plan_mode_denial_retry` guidance to call `exit_plan_mode` before retrying edits.
+- **Orchestrator Handoff Attribution (PR #7)**: Separated legitimate Orchestrator `planner<->executor` transitions into `orchestratorHandoffBusts` so `modelSwitchBusts` reflects only genuine manual switches.
+
+### Changed
+- **Slim Always-On Rules (PR #7)**: Reduced `communication-style.md` and `quota-and-routing.md` from `6,512 B` to `3,098 B` (-52.4%) while preserving every drift-check invariant.
+- **Expanded Command Auto-Slimming (PR #8)**: Recognized standalone `dotnet test/build`, `node --test`, and `go test` inside `pre-command-bloat-guard.cjs` when `commandSlimming.enabled` is true.
+- **Slim MCP `tools/list` Schema Payload (PR #9)**: Tightened redundant prose in `mcp/agent-delivery-mcp.mjs` `TOOLS` descriptions (`14,991 B` → `8,662 B`, -42.2%) while keeping all tool names, property schemas, constraints, `_meta`, and `annotations` unchanged.
+
 ## [1.5.1] - 2026-12-28
 
 ### Added
@@ -24,19 +37,7 @@ All notable releases of **agent-delivery-kit** are documented in this file.
 - **Hook Guard Hardening (`guard-secrets.cjs`, `config-loader.cjs`, `pre-command-bloat-guard.cjs`)**: Upgraded shell lexer (`\\\n` continuation, unquoted `#` comments, `( )` and backtick boundaries, quote/escape folding, collapsed slashes, tightened `.env*` boundaries), added `.env`/`.env.local`/`id_dsa`/`id_ecdsa`/`.p12` patterns, expanded `hooks.json` coverage (`read_file`/`write_file`/`edit_file` PreToolUse, `PostToolUse` secret redaction, `--pre-commit` diff scan, protected hook/config tamper blocking), switched `guard-secrets.cjs` parse errors / `argsParseError` to fail-closed, added `parseEventStdinStrict` and regular-file config checks, and segmented `pre-command-bloat-guard.cjs` per command with explicit non-security documentation.
 - **MCP & Refinery Path/Argument Hardening**: Rejected symlinks and enforced default approved brain roots in `audit_conversation_trajectory`; enforced `lstat`/`O_NOFOLLOW`/regular-file/size-cap/root containment in `verify_pre_ack_ticket` & `pre-ack-ticket.mjs` (prioritizing env HMAC secret); enforced contained non-symlink baseline JSON reads in `check_agent_context_budget` and `check_repo_hygiene`; added `--end-of-options`, trailing `--`, `SHA40_RE` enforcement, and leading-`-` CLI rejection across `agent-delivery-mcp.mjs`, `classify-infra-surface.mjs`, `batch-merge-train.mjs`, and `classify-ef-migrations.mjs`.
 
-## [Unreleased] (v1.5.2 候选)
-
-### Added
-- **MCP Tool Annotations (PR #7)**: Added standard `readOnlyHint`, `destructiveHint`, `idempotentHint`, and `openWorldHint` annotations to all 14 read-only tools in `mcp/agent-delivery-mcp.mjs` and all 4 tools in `desktop-launcher` (`desktop_mcp.py`).
-- **Disjoint Line-Slice Exemption & Plan-Mode Denial Guidance (PR #8)**: Exempted non-overlapping post-compaction `StartLine`/`EndLine` slices from `postCompactionDuplicateReads`, preserved `plan mode is on` / `tool call denied` details inside `detectToolFailure`, and emitted `plan_mode_denial_retry` guidance to call `exit_plan_mode` before retrying edits.
-- **Orchestrator Handoff Attribution (PR #7)**: Separated legitimate Orchestrator `planner<->executor` transitions into `orchestratorHandoffBusts` so `modelSwitchBusts` reflects only genuine manual switches.
-
-### Changed
-- **Slim Always-On Rules (PR #7)**: Reduced `communication-style.md` and `quota-and-routing.md` from `6,512 B` to `3,098 B` (-52.4%) while preserving every drift-check invariant.
-- **Expanded Command Auto-Slimming (PR #8)**: Recognized standalone `dotnet test/build`, `node --test`, and `go test` inside `pre-command-bloat-guard.cjs` when `commandSlimming.enabled` is true.
-- **Slim MCP `tools/list` Schema Payload**: Tightened redundant prose in `mcp/agent-delivery-mcp.mjs` `TOOLS` descriptions while keeping all tool names, property schemas, constraints, `_meta`, and `annotations` unchanged (reducing non-lazy MCP token tax across Codex/Claude/Antigravity).
-
-### Existing Unreleased Entries
+## [Unreleased]
 
 ### Added
 - **DSH Optimization Kit (`packages/dsh-kit`)**: Ported six Antigravity `run_workflow` multi-agent workflows into native DeepSeek Harness skills (`pr-conflict-triage`, `ci-failure-diagnose`, `pre-release-impact-audit`, `feature-kickoff-spec`, `prod-alert-triage`, `targeted-e2e-verify`). The workflows' `phase()/parallel()/agent()` fan-out is re-expressed with DSH `subagent` fan-out, `cockpit` MCP offload and `playwright` MCP visual checks, keeping the original JSON report contracts.

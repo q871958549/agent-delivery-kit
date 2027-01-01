@@ -1,0 +1,135 @@
+name: Auto Release
+
+# Zero-touch release pipeline: whenever main advances to a new verified semver
+# version across all package/plugin/MCP/CLI manifests, automatically tag vX.Y.Z
+# and publish a GitHub Release after all checks pass.
+#
+# Triggers:
+#   - push to main touching version/changelog files
+#   - workflow_run on PR Merge Refinery completion (covers GITHUB_TOKEN merges)
+#   - workflow_dispatch for manual recovery
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - packages/antigravity-kit/package.json
+      - packages/antigravity-kit/plugin.json
+      - CHANGELOG.md
+  workflow_run:
+    workflows: ["PR Merge Refinery"]
+    types: [completed]
+  workflow_dispatch:
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      github.event_name != 'workflow_run' ||
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Check version consistency and whether tag already exists
+        id: ver
+        run: |
+          node --input-type=module <<'EOF'
+          import { readFileSync, appendFileSync } from 'node:fs'
+          import { execFileSync } from 'node:child_process'
+
+          const pkgVer = JSON.parse(readFileSync('package.json', 'utf8')).version
+          if (!/^\d+\.\d+\.\d+$/.test(pkgVer)) {
+            throw new Error(`Invalid semver in package.json: ${pkgVer}`)
+          }
+          const kitPkgVer = JSON.parse(readFileSync('packages/antigravity-kit/package.json', 'utf8')).version
+          const pluginVer = JSON.parse(readFileSync('packages/antigravity-kit/plugin.json', 'utf8')).version
+          const mcpText = readFileSync('mcp/agent-delivery-mcp.mjs', 'utf8')
+          const mcpMatch = mcpText.match(/version:\s*'(\d+\.\d+\.\d+)'/)
+          const cliText = readFileSync('bin/agent-delivery.mjs', 'utf8')
+          const cliMatch = cliText.match(/CLI_VERSION\s*=\s*'(\d+\.\d+\.\d+)'/)
+
+          const all = {
+            'package.json': pkgVer,
+            'packages/antigravity-kit/package.json': kitPkgVer,
+            'packages/antigravity-kit/plugin.json': pluginVer,
+            'mcp/agent-delivery-mcp.mjs': mcpMatch?.[1] || 'missing',
+            'bin/agent-delivery.mjs': cliMatch?.[1] || 'missing',
+          }
+          const mismatched = Object.entries(all).filter(([, v]) => v !== pkgVer)
+          if (mismatched.length > 0) {
+            throw new Error(`Version mismatch: ${JSON.stringify(all)}`)
+          }
+
+          const tag = `v${pkgVer}`
+          let exists = false
+          try {
+            execFileSync('git', ['rev-parse', '-q', '--verify', `refs/tags/${tag}`], { stdio: 'ignore' })
+            exists = true
+          } catch {
+            exists = false
+          }
+
+          appendFileSync(process.env.GITHUB_OUTPUT, `version=${pkgVer}\ntag=${tag}\nexists=${exists}\n`)
+          console.log(`Resolved ${tag} (alreadyExists=${exists})`)
+          EOF
+
+      - name: Run release verification gate
+        if: steps.ver.outputs.exists == 'false'
+        run: |
+          npm run test:mcp && \
+          npm run test:antigravity-kit && \
+          npm run test:kit-drift && \
+          npm run test:cli && \
+          npm run check:sanitize
+
+      - name: Create annotated tag and publish GitHub Release
+        if: steps.ver.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.ver.outputs.version }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git tag -a "$TAG" -m "Release $TAG"
+          git push origin "$TAG"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists."
+            exit 0
+          fi
+
+          node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from 'node:fs'
+          const ver = process.env.VERSION
+          const changelog = readFileSync('CHANGELOG.md', 'utf8').replace(/\r\n/g, '\n')
+          const escaped = ver.replace(/\./g, '\\.')
+          const re = new RegExp(`^## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=^## \\[|(?![\\s\\S]))`, 'm')
+          const m = changelog.match(re)
+          if (m && m[1].trim()) {
+            writeFileSync('/tmp/release-notes.md', m[1].trim() + '\n', 'utf8')
+            console.log(`Extracted CHANGELOG notes for ${ver} (${m[1].trim().length} chars)`)
+          }
+          EOF
+
+          if [ -s /tmp/release-notes.md ]; then
+            gh release create "$TAG" --title "$TAG" --notes-file /tmp/release-notes.md --verify-tag
+          else
+            gh release create "$TAG" --title "$TAG" --generate-notes --verify-tag
+          fi
