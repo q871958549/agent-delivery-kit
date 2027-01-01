@@ -348,6 +348,19 @@ function extractToolCalls(rec) {
   return calls
 }
 
+function parseLineRange(rangeStr) {
+  if (!rangeStr || rangeStr === 'full') return [1, 1e9]
+  const m = String(rangeStr).match(/^(\d+)-(\d+|eof)$/)
+  if (!m) return [1, 1e9]
+  const start = Math.max(1, Number(m[1]))
+  const end = m[2] === 'eof' ? 1e9 : Math.max(start, Number(m[2]))
+  return [start, end]
+}
+
+function rangesOverlap(a, b) {
+  return a[0] <= b[1] && b[0] <= a[1]
+}
+
 function extractFileReadFromCall(call) {
   if (!call || !FILE_READ_TOOLS.has(call.name.toLowerCase())) return null
   const a = call.args || {}
@@ -441,7 +454,10 @@ function getToolOutputPayload(rec) {
 function detectToolFailure(rec, previewText) {
   const status = String(rec.status ?? '').toUpperCase()
   if (FAILURE_STATUSES.has(status)) {
-    return { failed: true, reason: `status=${status}` }
+    const detail = previewText && /plan mode is on|tool call denied/i.test(previewText)
+      ? sanitizeText(previewText, 80)
+      : `status=${status}`
+    return { failed: true, reason: detail }
   }
   if (rec.ok === false || rec.is_error === true || rec.isError === true) {
     return { failed: true, reason: sanitizeText(rec.error ?? 'tool_error_flag', 80) }
@@ -581,6 +597,9 @@ function buildPrescriptions(reportData) {
       },
     ]
   }
+  const hasPlanModeDenial = (retrySpirals.items || []).some((it) =>
+    /plan mode is on|tool call denied/i.test(String(it.sampleError || '')),
+  )
 
   const ignorePatterns =
     noiseIgnoreSuggestions.length > 0
@@ -614,6 +633,12 @@ function buildPrescriptions(reportData) {
     triggers.push('mid_session_model_switch')
     operationalRules.push(
       `Pin one primary model per conversation (${attribution.modelSwitchBusts.count} switch bust(s) detected). Delegate cross-tier tasks to isolated subagents or run_workflow instead of toggling the session model.`,
+    )
+  }
+  if (hasPlanModeDenial) {
+    triggers.push('plan_mode_denial_retry')
+    operationalRules.push(
+      'Detected retry spiral blocked by Plan mode / tool denial. Call exit_plan_mode before retrying edit_file or write_file.',
     )
   }
   if (needIdleHint) {
@@ -1311,8 +1336,17 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
           if (readInfo) {
             recordNoiseHits(readInfo.normalized, state.noiseHits)
             const existing = state.fileReadMap.get(readInfo.pathHash)
+            const curRange = parseLineRange(readInfo.range)
+            const isFullRead = readInfo.range === 'full'
             if (existing) {
-              if (state.compactionEpoch > 0 && existing.lastReadEpoch < state.compactionEpoch) {
+              const prevRanges = existing.seenRanges || [[1, 1e9]]
+              const overlapsPrev =
+                isFullRead || prevRanges.some((r) => rangesOverlap(curRange, r))
+              if (
+                state.compactionEpoch > 0 &&
+                existing.lastReadEpoch < state.compactionEpoch &&
+                overlapsPrev
+              ) {
                 state.postCompactionDupes.count += 1
                 const isFirstReReadThisEpoch = existing.reReadInEpoch !== state.compactionEpoch
                 if (isFirstReReadThisEpoch) {
@@ -1348,6 +1382,10 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
                 existing.prevEpochBeforeUpdate = state.compactionEpoch
                 existing.readCount += 1
               }
+              if (prevRanges.length < 32) {
+                prevRanges.push(curRange)
+                existing.seenRanges = prevRanges
+              }
             } else if (state.fileReadMap.size < maxTrackedPaths) {
               state.fileReadMap.set(readInfo.pathHash, {
                 lastReadEpoch: state.compactionEpoch,
@@ -1356,6 +1394,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
                 prevStepBeforeUpdate: stepIndex,
                 reReadInEpoch: -1,
                 readCount: 1,
+                seenRanges: [curRange],
               })
             } else {
               state.trackedPathsTruncated = true
