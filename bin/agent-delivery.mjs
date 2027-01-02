@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-// 零第三方依赖统一入口 CLI（agent-delivery v1.5.3）：
+// 零第三方依赖统一入口 CLI（agent-delivery v1.5.4）：
 //   agent-delivery doctor [--repo <path>] [--json]
 //   agent-delivery init   [--target <dir>] [--profile <mcp|github|gitea|forgejo|blue-green|all>] [--force] [--json]
 //   agent-delivery risk   --base <ref> [--repo <path>] [--head HEAD] [--json]
@@ -31,7 +31,7 @@ import * as workflowLintMod from '../scripts/workflow-lint.mjs'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
-export const CLI_VERSION = '1.5.3'
+export const CLI_VERSION = '1.5.4'
 export const VALID_PROFILES = Object.freeze(['mcp', 'github', 'gitea', 'forgejo', 'blue-green', 'all'])
 
 function resolveExistingModule(candidates) {

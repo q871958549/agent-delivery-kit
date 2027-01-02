@@ -755,4 +755,108 @@ test('v1.5.0 red-team hardening: guard-secrets lexer, fail-closed, redaction, ta
   assert.equal(isUnboundedDumpCommand('node --test foo.test.mjs'), true);
   assert.equal(isUnboundedDumpCommand('go test ./...'), true);
   assert.equal(isUnboundedDumpCommand('dotnet test --quiet'), false);
+  assert.equal(isUnboundedDumpCommand('make test'), true);
+  assert.equal(isUnboundedDumpCommand('make check'), true);
+  assert.equal(isUnboundedDumpCommand('make build'), true);
+  assert.equal(isUnboundedDumpCommand('make test -q'), false);
+  assert.equal(isUnboundedDumpCommand('make install'), false);
+});
+
+test('v1.5.4 portable read_file >32KiB auto-bounding and make slim-wrapping', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-v154-hooks-'));
+  try {
+    const hugeTs = path.join(tmpDir, 'huge.ts');
+    const smallTs = path.join(tmpDir, 'small.ts');
+    const hugePng = path.join(tmpDir, 'image.png');
+    const scriptsDir = path.join(tmpDir, 'scripts');
+    fs.mkdirSync(scriptsDir, { recursive: true });
+    const hugeScript = path.join(scriptsDir, 'agy-tool');
+
+    fs.writeFileSync(hugeTs, 'export const x = 1;\n'.repeat(2200), 'utf8'); // ~44 KB
+    fs.writeFileSync(smallTs, 'export const y = 2;\n'.repeat(50), 'utf8'); // ~1 KB
+    fs.writeFileSync(hugePng, Buffer.alloc(40000, 0x89));
+    fs.writeFileSync(hugeScript, '#!/usr/bin/env python3\nprint(1)\n' + '# line\n'.repeat(6000), 'utf8');
+
+    const rfState = path.join(tmpDir, 'rf-state.json');
+
+    // 1. Unbounded >32KiB text read auto-bounds via PreToolUse.overwrite even at low activeTokens (20k)
+    const boundedLow = evaluateReadFloodGuard(
+      { conversationId: 'rf-ab-1', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'huge.ts' } } },
+      { statePath: rfState, activeTokensOverride: 20000, nowMs: 1000 }
+    );
+    assert.deepEqual(boundedLow, { decision: 'allow', overwrite: { StartLine: 1, EndLine: 250 } });
+
+    // 2. Also auto-bounds cleanly at >=100k tokens without triggering hitHugeFullRead deny
+    const boundedHigh = evaluateReadFloodGuard(
+      { conversationId: 'rf-ab-2', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'scripts/agy-tool' } } },
+      { statePath: rfState, activeTokensOverride: 130000, nowMs: 2000 }
+    );
+    assert.deepEqual(boundedHigh, { decision: 'allow', overwrite: { StartLine: 1, EndLine: 250 } });
+
+    // 3. Small text files, binary files, explicit line ranges, and readAutoBound.enabled=false stay untouched
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-ab-3', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'small.ts' } } },
+        { statePath: rfState, activeTokensOverride: 20000, nowMs: 3000 }
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-ab-4', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'image.png' } } },
+        { statePath: rfState, activeTokensOverride: 20000, nowMs: 4000 }
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        {
+          conversationId: 'rf-ab-5',
+          cwd: tmpDir,
+          toolCall: { name: 'read_file', args: { Path: 'huge.ts', StartLine: 10, EndLine: 40 } },
+        },
+        { statePath: rfState, activeTokensOverride: 130000, nowMs: 5000 }
+      ),
+      { decision: 'allow' }
+    );
+    assert.deepEqual(
+      evaluateReadFloodGuard(
+        { conversationId: 'rf-ab-6a', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'huge.ts' } } },
+        {
+          statePath: rfState,
+          activeTokensOverride: 20000,
+          nowMs: 6000,
+          configOverride: { readAutoBound: { enabled: false } },
+        }
+      ),
+      { decision: 'allow' }
+    );
+    const optOutClip = evaluateReadFloodGuard(
+      { conversationId: 'rf-ab-6b', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'huge.ts' } } },
+      {
+        statePath: rfState,
+        activeTokensOverride: 130000,
+        nowMs: 1_006_000,
+        configOverride: { readAutoBound: { enabled: false } },
+      }
+    );
+    assert.equal(optOutClip.decision, 'deny');
+
+    // 4. make test auto-wraps via slim-run.cjs when commandSlimming.enabled=true
+    const cmdState = path.join(tmpDir, 'cmd-state.json');
+    const makeSlim = evaluateCommandBloatGuard(
+      { conversationId: 'cmd-make-1', toolCall: { name: 'run_command', args: { CommandLine: 'make test' } } },
+      {
+        statePath: cmdState,
+        activeTokensOverride: 120000,
+        nowMs: 7000,
+        configOverride: { commandSlimming: { enabled: true, maxLines: 60, maxBytes: 4096 } },
+      }
+    );
+    assert.equal(makeSlim.decision, 'allow');
+    assert.ok(makeSlim.overwrite && typeof makeSlim.overwrite.CommandLine === 'string');
+    assert.match(makeSlim.overwrite.CommandLine, /slim-run\.cjs.*-- make test$/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

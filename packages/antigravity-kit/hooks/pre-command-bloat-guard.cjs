@@ -172,7 +172,9 @@ function isUnboundedDumpCommand(cmdLine) {
     const isDump =
       /^(?:Get-Content|gc|cat|type)\s+/i.test(cleaned) ||
       /^(?:env\s+)?git\b[^;&|]*\b(?:diff|log)\b/i.test(cleaned) ||
-      /^(?:env\s+)?(?:dotnet\s+(?:test|build)|node\b[^;&|]*--test|go\s+test)\b/i.test(cleaned);
+      /^(?:env\s+)?(?:dotnet\s+(?:test|build)|node\b[^;&|]*--test|go\s+test|make\s+(?:test|check|build))\b/i.test(
+        cleaned
+      );
     if (!isDump) continue;
     const hasQuiet = /(?:^|\s)(?:-q|--quiet|--help|-h)(?:\s|$)/i.test(cleaned);
     if (hasQuiet) continue;

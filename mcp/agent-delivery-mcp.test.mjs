@@ -60,7 +60,7 @@ function setupTempGitRepo() {
 test('MCP initialize, ping, notifications 与 tools/list 符合 JSON-RPC 2.0 规范', async () => {
   const initResp = await handleRpcMessage({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(initResp.result.protocolVersion, PROTOCOL_VERSION)
-  assert.equal(initResp.result.serverInfo.version, '1.5.3')
+  assert.equal(initResp.result.serverInfo.version, '1.5.4')
   assert.deepEqual(initResp.result.serverInfo, SERVER_INFO)
   assert.deepEqual(initResp.result.capabilities, { tools: {}, resources: {} })
 
