@@ -63,6 +63,8 @@ const DEFAULT_CONFIG = Object.freeze({
     maxBytes: 32768,
     endLine: 250,
   }),
+  commandBurstHardDeny: false,
+  searchFloodHardDeny: false,
   verifyCommandHint: '',
 });
 
@@ -320,6 +322,16 @@ function deepMergeConfig(base, override) {
             : base.readAutoBound.endLine,
       };
     })(),
+    commandBurstHardDeny: Boolean(
+      override && Object.prototype.hasOwnProperty.call(override, 'commandBurstHardDeny')
+        ? override.commandBurstHardDeny
+        : base.commandBurstHardDeny
+    ),
+    searchFloodHardDeny: Boolean(
+      override && Object.prototype.hasOwnProperty.call(override, 'searchFloodHardDeny')
+        ? override.searchFloodHardDeny
+        : base.searchFloodHardDeny
+    ),
     verifyCommandHint: String(
       (override && typeof override.verifyCommandHint === 'string' && override.verifyCommandHint) ||
         base.verifyCommandHint ||
