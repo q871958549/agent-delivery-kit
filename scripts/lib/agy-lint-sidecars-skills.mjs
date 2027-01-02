@@ -9,6 +9,7 @@ export const VALID_RESTART_POLICIES = Object.freeze(['always', 'on-failure', 'ne
 export const DEFAULT_SKILL_MAX_LINES = 200
 export const DEFAULT_SKILL_MAX_BYTES = 18 * 1024
 export const DEFAULT_SKILL_MAX_DESC_BYTES = 1200
+export const DEFAULT_SKILLS_TOTAL_INDEX_BYTES = 16 * 1024
 
 export const RULES = Object.freeze({
   SC001: Object.freeze({
@@ -40,6 +41,11 @@ export const RULES = Object.freeze({
     id: 'SK003',
     severity: 'warn',
     title: 'SKILL.md frontmatter description should stay concise to limit always-on index token tax',
+  }),
+  SK004: Object.freeze({
+    id: 'SK004',
+    severity: 'warn',
+    title: 'Total active SKILL.md index descriptions in a skills root should stay within the shared prompt budget',
   }),
 })
 
@@ -686,9 +692,10 @@ function lintSkillFile(fullPath, rootDir, options, emit) {
     rawText = stripBom(fs.readFileSync(fullPath, 'utf8'))
   } catch (err) {
     emit('SK001', file, 1, `Failed to read SKILL.md (${err?.code || err?.message || err})`)
-    return
+    return 0
   }
   const parsed = parseYamlFrontmatter(rawText)
+  let nonPlaceholderDescBytes = 0
 
   if (!parsed.present) {
     emit(
@@ -724,6 +731,7 @@ function lintSkillFile(fullPath, rootDir, options, emit) {
         ? options.maxSkillDescBytes
         : DEFAULT_SKILL_MAX_DESC_BYTES
       const descBytes = Buffer.byteLength(descField.value, 'utf8')
+      nonPlaceholderDescBytes = descBytes
       if (descBytes > maxDescBytes) {
         emit(
           'SK003',
@@ -751,6 +759,7 @@ function lintSkillFile(fullPath, rootDir, options, emit) {
       `SKILL.md body exceeds progressive disclosure budget (${reasons.join(', ')}) without a references/ split`,
     )
   }
+  return nonPlaceholderDescBytes
 }
 
 export function lintSidecarsAndSkills(targetDir, options = {}) {
@@ -795,11 +804,28 @@ export function lintSidecarsAndSkills(targetDir, options = {}) {
   const maxDepth = Number.isInteger(options.maxDepth) && options.maxDepth >= 0 ? options.maxDepth : 6
   const { sidecars, skills } = collectTargets(resolvedDir, maxDepth)
 
+  let totalSkillDescBytes = 0
+  let countedSkills = 0
   for (const sidecarPath of sidecars) {
     lintSidecarFile(sidecarPath, resolvedDir, emit)
   }
   for (const skillPath of skills) {
-    lintSkillFile(skillPath, resolvedDir, options, emit)
+    const descBytes = lintSkillFile(skillPath, resolvedDir, options, emit)
+    if (descBytes > 0) {
+      totalSkillDescBytes += descBytes
+      countedSkills += 1
+    }
+  }
+  const maxTotalSkillDescBytes = Number.isFinite(options.maxTotalSkillDescBytes)
+    ? options.maxTotalSkillDescBytes
+    : DEFAULT_SKILLS_TOTAL_INDEX_BYTES
+  if (totalSkillDescBytes > maxTotalSkillDescBytes) {
+    emit(
+      'SK004',
+      '.',
+      1,
+      `Aggregate SKILL.md index descriptions exceed budget (${totalSkillDescBytes} bytes > ${maxTotalSkillDescBytes} bytes across ${countedSkills} skills); archive unused skills or tighten summaries`,
+    )
   }
 
   findings.sort((a, b) => a.file.localeCompare(b.file) || a.line - b.line || a.ruleId.localeCompare(b.ruleId))
