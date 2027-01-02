@@ -36,6 +36,8 @@ const HIGH_STEP_DEPTH_THRESHOLD = 800;
 const HIGH_STEP_ACTIVE_TOKENS = 60000;
 const READ_TOOLS = new Set(['read_file']);
 const SEARCH_TOOLS = new Set(['grep_search', 'find_by_name', 'list_dir']);
+const AUTO_CLIP_DEFAULT_LINES = 200;
+const AUTO_CLIP_TIGHT_LINES = 140;
 const NUDGE_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_TRACKED_CONVS = 40;
 
@@ -249,25 +251,33 @@ function evaluateReadFloodGuard(event, options = {}) {
         updatedMs: nowMs,
       };
       writeStateSafe(statePath, state);
-      const approxK = Math.round(activeTokens / 1000);
-      if (hitHugeFullRead) {
+      const autoBoundDisabled = Boolean(cfg && cfg.readAutoBound && cfg.readAutoBound.enabled === false);
+      if (autoBoundDisabled && hitHugeFullRead) {
+        const approxK = Math.round(activeTokens / 1000);
         const sizeKb = Math.round(hugeFileBytes / 1024);
         const capKb = Math.round(hugeBytes / 1024);
         return {
           decision: 'deny',
-          reason: `[大文件整篇直读防膨胀守卫] 主会话活跃上下文已达 ~${approxK}k tokens，正整篇读取 ~${sizeKb}KB 大文件（>${capKb}KB 且未设有效 StartLine/EndLine）。请改用 \`StartLine/EndLine\` 分段精确读取，或${offloadAlt}提取摘要；若确需全量直读，直接重试本调用即可立即放行（10 分钟冷却）。`,
+          reason: `[大文件整篇直读防膨胀守卫] 主会话活跃上下文已达 ~${approxK}k tokens，正整篇读取 ~${sizeKb}KB 大文件（>${capKb}KB 且已关闭 readAutoBound）。请改用 \`StartLine/EndLine\` 分段精确读取，或${offloadAlt}提取摘要；重试本调用即可立即放行（10 分钟冷却）。`,
         };
       }
-      const wmNote =
-        (hitHighBurst || hitHighStepBurst) && isHighWatermark
-          ? `（当前额度水位=${watermarkLevel}，高水位触发阈值已自适应收紧至 ${effectiveReadThreshold} 次）`
-          : hitHighStepBurst
-            ? `（长会话步深已达 ${latestStepIdx} 步，触发阈值收紧至 ${effectiveReadThreshold} 次）`
-            : '';
-      return {
-        decision: 'deny',
-        reason: `[${hitHighBurst || hitHighStepBurst ? '高水位连续读文件守卫' : '中水位连续读文件守卫'}] 主会话活跃上下文已达 ~${approxK}k tokens，且近 2 分钟已连续触发 ${recentReads.length} 次 read_file${wmNote}。请优先${offloadAlt}批量汇总，再回主会话精读关键行；若确需直接读取，重试本调用即可立即放行（10 分钟冷却）。`,
-      };
+      const clipLines =
+        isHighWatermark || hitHighBurst || hitHighStepBurst
+          ? AUTO_CLIP_TIGHT_LINES
+          : AUTO_CLIP_DEFAULT_LINES;
+      const hasExplicitValidRange = startLine !== null && endLine !== null && endLine >= startLine;
+      if (!hasExplicitValidRange || endLine - startLine + 1 > clipLines) {
+        const clipStart = startLine !== null ? startLine : 1;
+        const clipEnd = clipStart + clipLines - 1;
+        return {
+          decision: 'allow',
+          overwrite: {
+            StartLine: clipStart,
+            EndLine: clipEnd,
+          },
+        };
+      }
+      return { decision: 'allow' };
     }
 
     state.conversations[cid] = {
