@@ -727,3 +727,26 @@ test('skips CHECKPOINT cumulative rollup tokens when computing turn context and 
   assert.equal(report.summary.totalPromptTokens, 70000)
   assert.ok(report.topTokenSpikes.every((s) => s.totalPromptTokens <= 40000))
 })
+
+test('tracks resolvedAfter and unresolvedCount for retrySpirals', async () => {
+  const base = Date.parse('2026-01-10T10:00:00.000Z')
+  const rows = [
+    // Spiral 1: 2 failures then pivoted success -> resolvedAfter: true
+    JSON.stringify({ step_index: 0, type: 'PLANNER_RESPONSE', created_at: isoAt(base, 0), tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] }),
+    JSON.stringify({ step_index: 1, type: 'TOOL_RESULT', created_at: isoAt(base, 1), tool_name: 'run_command', status: 'ERROR', output: 'exit 1' }),
+    JSON.stringify({ step_index: 2, type: 'PLANNER_RESPONSE', created_at: isoAt(base, 2), tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm test' } }] }),
+    JSON.stringify({ step_index: 3, type: 'TOOL_RESULT', created_at: isoAt(base, 3), tool_name: 'run_command', status: 'ERROR', output: 'exit 1' }),
+    JSON.stringify({ step_index: 4, type: 'PLANNER_RESPONSE', created_at: isoAt(base, 4), tool_calls: [{ name: 'run_command', args: { CommandLine: 'npm run fix' } }] }),
+    JSON.stringify({ step_index: 5, type: 'TOOL_RESULT', created_at: isoAt(base, 5), tool_name: 'run_command', status: 'OK', output: 'ok' }),
+    // Spiral 2: 2 failures left unresolved at EOF -> resolvedAfter: false
+    JSON.stringify({ step_index: 6, type: 'PLANNER_RESPONSE', created_at: isoAt(base, 10), tool_calls: [{ name: 'edit_file', args: { Path: '/work/a.mjs' } }] }),
+    JSON.stringify({ step_index: 7, type: 'TOOL_RESULT', created_at: isoAt(base, 11), tool_name: 'edit_file', status: 'ERROR', output: 'target not found' }),
+    JSON.stringify({ step_index: 8, type: 'PLANNER_RESPONSE', created_at: isoAt(base, 12), tool_calls: [{ name: 'edit_file', args: { Path: '/work/a.mjs' } }] }),
+    JSON.stringify({ step_index: 9, type: 'TOOL_RESULT', created_at: isoAt(base, 13), tool_name: 'edit_file', status: 'ERROR', output: 'target not found' }),
+  ]
+  const report = await analyzeTrajectoryStream(streamFromLines(rows), { retrySpiralThreshold: 2 })
+  assert.equal(report.retrySpirals.count, 2)
+  assert.equal(report.retrySpirals.unresolvedCount, 1)
+  assert.equal(report.retrySpirals.items[0].resolvedAfter, true)
+  assert.equal(report.retrySpirals.items[1].resolvedAfter, false)
+})

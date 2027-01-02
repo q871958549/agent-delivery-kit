@@ -780,6 +780,7 @@ function finalizeReport(state, meta) {
 
   const retrySpirals = {
     count: state.retrySpirals.totalCount,
+    unresolvedCount: state.retrySpirals.unresolvedCount,
     threshold: retrySpiralThreshold,
     maxStreak: state.retrySpirals.maxStreak,
     totalFailureEvents: state.retrySpirals.totalFailureEvents,
@@ -948,7 +949,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
     pendingLargeWatchers: [],
     baselineWindows: { completed: 0, followedByCompactionInWindow: 0 },
     pendingBaselineWatchers: [],
-    retrySpirals: { totalCount: 0, maxStreak: 0, totalFailureEvents: 0, estimatedTokensBurned: 0, items: [] },
+    retrySpirals: { totalCount: 0, unresolvedCount: 0, maxStreak: 0, totalFailureEvents: 0, estimatedTokensBurned: 0, items: [] },
     activeSpiral: null,
     sameTargetChurn: { totalCount: 0, items: [] },
     activeEditStreak: null,
@@ -956,12 +957,15 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
     noiseHits: new Map(),
   }
 
-  function flushActiveSpiral() {
+  function flushActiveSpiral(resolvedAfter = false) {
     const sp = state.activeSpiral
     state.activeSpiral = null
     if (!sp) return
     if (sp.count >= retrySpiralThreshold) {
       state.retrySpirals.totalCount += 1
+      if (!resolvedAfter) {
+        state.retrySpirals.unresolvedCount += 1
+      }
       if (sp.count > state.retrySpirals.maxStreak) {
         state.retrySpirals.maxStreak = sp.count
       }
@@ -975,6 +979,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
           signature: sp.signature,
           sampleError: sp.sampleError,
           estimatedTokensBurned: sp.tokensBurned,
+          resolvedAfter: Boolean(resolvedAfter),
         })
       }
     }
@@ -1524,7 +1529,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
             }
           }
         } else {
-          flushActiveSpiral()
+          flushActiveSpiral(true)
           if (pairedTool.editTarget) {
             if (state.activeEditStreak && state.activeEditStreak.target === pairedTool.editTarget) {
               state.activeEditStreak.count += 1
@@ -1556,7 +1561,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
   }
 
   // Flush trailing active spiral, edit streak, and partial baseline windows at EOF
-  flushActiveSpiral()
+  flushActiveSpiral(false)
   flushActiveEditStreak()
   for (const w of state.pendingBaselineWatchers) {
     if (!w.triggered && w.stepsAfter > 0) {
@@ -1628,7 +1633,7 @@ export function formatTrajectoryReport(report) {
     `  3. postCompactionDuplicateReads: ${a.postCompactionDuplicateReads.count} (uniqueFiles=${a.postCompactionDuplicateReads.uniqueFilesReRead}, compactions=${a.postCompactionDuplicateReads.compactionCount})`,
     `  4. largeToolOutputs20Kb (>=${Math.round(a.largeToolOutputs20Kb.thresholdBytes / 1024)}KB): ${a.largeToolOutputs20Kb.count} (compactionIn${a.largeToolOutputs20Kb.lookaheadSteps}Steps=${a.largeToolOutputs20Kb.followedByCompactionInWindow}, lift=${liftLabel})`,
     '',
-    `Self-Correction Retry Spirals (>=${r.threshold} failures): ${r.count} (maxStreak=${r.maxStreak}, totalFailures=${r.totalFailureEvents})`,
+    `Self-Correction Retry Spirals (>=${r.threshold} failures): ${r.count} (unresolved=${r.unresolvedCount ?? 0}, maxStreak=${r.maxStreak}, totalFailures=${r.totalFailureEvents})`,
   ]
 
   if (report.topTokenSpikes.length > 0) {
