@@ -2,6 +2,14 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.6] - 2027-01-02
+
+### Added
+- **Trajectory Retry Pivot Attribution (`scripts/antigravity-trajectory.mjs`)**: Added `resolvedAfter` boolean per `retrySpirals.items` entry and `unresolvedCount` summary field (preserving `retrySpirals.count` backward compatibility) to distinguish pivoted recoveries from unresolved retry spirals.
+
+### Changed
+- **GitHub Actions Node-24 `@v7` Upgrade (`.github/workflows/{ci,refinery,release}.yml`)**: Upgraded all 27 workflow steps from `actions/checkout@v4`, `actions/setup-node@v4`, and `actions/setup-python@v5` to `@v7`.
+
 ## [1.5.5] - 2027-01-02
 
 ### Changed

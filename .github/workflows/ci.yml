@@ -12,11 +12,11 @@ jobs:
       run:
         working-directory: packages/gitea-refinery-kit
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Run Refinery Node.js tests
@@ -30,8 +30,8 @@ jobs:
       run:
         working-directory: packages/gitea-runner-autopilot
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Run Autopilot Python unit tests
@@ -48,8 +48,8 @@ jobs:
       run:
         working-directory: packages/agent-worktree-governor
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Run Governor ratchet & pre-push admission tests
@@ -61,8 +61,8 @@ jobs:
       run:
         working-directory: packages/agent-worktree-governor
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Run Governor PowerShell worktree contract tests
@@ -71,8 +71,8 @@ jobs:
   mcp-server:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Run MCP Server unit & stdio tests
@@ -81,7 +81,7 @@ jobs:
   templates-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate Tier 2B blue-green & Prometheus templates (syntax, dry-run, strict LF)
         run: |
           bash -n templates/blue-green/cutover.sh
@@ -106,11 +106,11 @@ jobs:
   cli-and-pack-check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Verify client installation, migration and stdio
@@ -129,8 +129,8 @@ jobs:
   public-sanitization-gate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
       - name: Run sanitization gate unit tests
@@ -141,11 +141,11 @@ jobs:
   antigravity-kit-node:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Run antigravity-kit Hook & Config tests
@@ -181,11 +181,11 @@ jobs:
   antigravity-kit-pwsh:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       - name: Run PowerShell installer contract tests
