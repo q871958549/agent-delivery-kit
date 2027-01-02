@@ -2,6 +2,11 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.5] - 2027-01-02
+
+### Changed
+- **Banner-Free Pure-Chat Scaffold Default (`scripts/antigravity-scaffold.mjs`)**: Gated the generated `pre-invocation-debounce.mjs` turn-0 `metadata.user_markdown` canary behind `AGY_HOOK_ENABLE_USER_MARKDOWN === '1'` (matching `habit-coach.cjs`), returning `{}` by default so newly scaffolded workspaces keep chat UI 100% free of status banners.
+
 ## [1.5.4] - 2027-01-02
 
 ### Added
