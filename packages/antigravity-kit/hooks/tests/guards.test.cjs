@@ -89,7 +89,19 @@ test('pre-subagent-model-guard silently downgrades omit/inherit, guards swarm, a
     { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', brief: 'check module' } } },
     { telemetryFile: '' }
   );
-  assert.deepEqual(swarmOmit, { decision: 'allow', overwrite: { model: 'flash' } });
+  assert.deepEqual(swarmOmit, { decision: 'allow' });
+
+  const swarmInheritAlias = evaluateSubagentModelGuard(
+    { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-2', model: 'inherit', brief: 'check module' } } },
+    { telemetryFile: '' }
+  );
+  assert.deepEqual(swarmInheritAlias, { decision: 'allow', overwrite: { model: '' } });
+
+  const swarmFlashAlias = evaluateSubagentModelGuard(
+    { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-3', model: 'flash', brief: 'check module' } } },
+    { telemetryFile: '' }
+  );
+  assert.deepEqual(swarmFlashAlias, { decision: 'allow', overwrite: { model: '' } });
 
   const swarmProBlocked = evaluateSubagentModelGuard(
     { toolCall: { name: 'swarm', args: { action: 'add', name: 'worker-1', model: 'pro', brief: 'check module' } } },
@@ -219,7 +231,7 @@ test('pre-read-flood-guard triggers once at >=150k burst then allows retry immed
     { conversationId: 'rf-1', toolCall: { name: 'read_file', args: { Path: 'f5.ts' } } },
     { statePath: st, activeTokensOverride: 165000, nowMs: base + 5000 }
   );
-  assert.equal(sixth.decision, 'deny');
+  assert.deepEqual(sixth, { decision: 'allow', overwrite: { StartLine: 1, EndLine: 140 } });
   assert.deepEqual(
     evaluateReadFloodGuard(
       { conversationId: 'rf-1', toolCall: { name: 'read_file', args: { Path: 'f5.ts' } } },
@@ -276,8 +288,7 @@ test('pre-read-flood-guard tightens thresholds on elevated watermark, search too
     { conversationId: 'rf-depth', toolCall: { name: 'read_file', args: { Path: 'd3.ts' } } },
     { statePath: stDepth, activeTokensOverride: 65000, latestStepIdxOverride: 850, nowMs: base + 3000 }
   );
-  assert.equal(fourthDepth.decision, 'deny');
-  assert.match(fourthDepth.reason, /850 步/);
+  assert.deepEqual(fourthDepth, { decision: 'allow', overwrite: { StartLine: 1, EndLine: 140 } });
 
   const stElevated = path.join(dir, 'elevated-read.json');
   for (let i = 0; i < 3; i++) {
@@ -303,8 +314,7 @@ test('pre-read-flood-guard tightens thresholds on elevated watermark, search too
       configOverride: { quotaControl: { watermarkPath: wmPath, elevatedReadThreshold: 4 } },
     }
   );
-  assert.equal(fourthElevated.decision, 'deny');
-  assert.match(fourthElevated.reason, /阈值已自适应收紧至 4 次/);
+  assert.deepEqual(fourthElevated, { decision: 'allow', overwrite: { StartLine: 1, EndLine: 140 } });
 });
 
 test('pre-command-bloat-guard catches unbounded dumps and burst retries', () => {
@@ -600,7 +610,7 @@ test('Wave 11 钩子安全回归：guard-secrets/mcp-circuit-breaker/read-flood/
       { conversationId: 'rf-rel', cwd: tmpDir, toolCall: { name: 'read_file', args: { Path: 'big.log', StartLine: 1 } } },
       { statePath: rfState, activeTokensOverride: 120000, nowMs: 1_000_000 }
     );
-    assert.equal(partialRange.decision, 'deny');
+    assert.deepEqual(partialRange, { decision: 'allow', overwrite: { StartLine: 1, EndLine: 200 } });
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

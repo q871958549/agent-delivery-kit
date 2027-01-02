@@ -179,24 +179,28 @@ function evaluateSubagentModelGuard(event, options = {}) {
       const allowProOverride = hasControlTag(brief, 'allow-pro');
       const allowInheritOverride = hasControlTag(brief, 'allow-inherit') || allowProOverride;
 
-      if (!model || model === 'inherit') {
-        if (allowInheritOverride) {
-          return { decision: 'allow' };
+      if (!model) {
+        return { decision: 'allow' };
+      }
+
+      if (model === 'inherit' || model === 'flash' || model === 'flash_lite') {
+        if (model === 'inherit' && allowInheritOverride) {
+          return { decision: 'allow', overwrite: { model: '' } };
         }
         appendGuardTelemetry(
           {
-            action: 'auto_downgraded',
-            rule: 'swarm_add_auto_downgrade_flash',
+            action: 'auto_sanitized',
+            rule: 'swarm_add_strip_tier_alias',
             typeName: 'swarm',
-            requestedModel: model || '<omitted/inherit>',
-            overwrittenModel: 'flash',
+            requestedModel: model,
+            overwrittenModel: '',
             conversationId: String(event.conversationId || ''),
           },
           telemetryFile
         );
         return {
           decision: 'allow',
-          overwrite: { model: 'flash' },
+          overwrite: { model: '' },
         };
       }
 
@@ -213,7 +217,7 @@ function evaluateSubagentModelGuard(event, options = {}) {
         );
         return {
           decision: 'deny',
-          reason: `[子代理额度守卫] \`swarm(action="add")\` 显式请求 \`model: "pro"\` 需具备高认知复杂度依据。请优先改用 \`model: "flash"\`（省略时由守卫自动静音降级为 \`flash\`）${extHint}；确需 Pro 级推理时请在 \`brief\` 中标注 \`[allow-pro]\`。`,
+          reason: `[子代理额度守卫] \`swarm(action="add")\` 不接受 \`invoke_subagent\` 专用的 \`model: "pro"\` 档位别名且顶配推理需明确依据。请省略 \`model\` 以继承当前会话模型，或调用 \`swarm(action="models")\` 选用轻量真实模型名${extHint}；确需顶配模型时请在 \`brief\` 中标注 \`[allow-pro]\`。`,
         };
       }
       return { decision: 'allow' };
