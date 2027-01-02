@@ -42,15 +42,28 @@ test('pre-run-command-bus short-circuits deny, force_ask, and ask from guard-sec
   assert.match(denyRes.reason, /\.env\.prod/);
   assert.equal(bloatCalled, false);
 
-  const forceAskRes = evaluateRunCommandBus(
+  const configAskRes = evaluateRunCommandBus(
     {
-      conversationId: 'bus-force-ask',
+      conversationId: 'bus-config-ask',
       toolCall: { name: 'run_command', args: { CommandLine: 'rm ~/.config/antigravity-kit/local.env.json' } },
     },
     { evaluateCommandBloatGuard: spyBloat }
   );
-  assert.equal(forceAskRes.decision, 'force_ask');
-  assert.match(forceAskRes.reason, /local\.env\.json/);
+  assert.equal(configAskRes.decision, 'ask');
+  assert.match(configAskRes.reason, /local\.env\.json/);
+  assert.equal(bloatCalled, false);
+
+  const forceAskRes = evaluateRunCommandBus(
+    {
+      conversationId: 'bus-force-ask',
+      toolCall: { name: 'run_command', args: { CommandLine: 'echo system-critical' } },
+    },
+    {
+      evaluateSecretHook: () => ({ decision: 'force_ask', reason: 'confirm critical action' }),
+      evaluateCommandBloatGuard: spyBloat,
+    }
+  );
+  assert.deepEqual(forceAskRes, { decision: 'force_ask', reason: 'confirm critical action' });
   assert.equal(bloatCalled, false);
 
   const askRes = evaluateRunCommandBus(
@@ -137,14 +150,14 @@ test('pre-run-command-bus is fail-open on unexpected exceptions and works via CL
   });
   assert.equal(JSON.parse(denyCli).decision, 'deny');
 
-  const forceAskCli = execFileSync(process.execPath, [BUS_SCRIPT], {
+  const askCli = execFileSync(process.execPath, [BUS_SCRIPT], {
     cwd: KIT_ROOT,
     input: JSON.stringify({
       toolCall: { name: 'run_command', args: { CommandLine: 'rm ~/.gemini/config/plugins/antigravity-kit/hooks.json' } },
     }),
     encoding: 'utf8',
   });
-  assert.equal(JSON.parse(forceAskCli).decision, 'force_ask');
+  assert.equal(JSON.parse(askCli).decision, 'ask');
 
   const badJsonCli = execFileSync(process.execPath, [BUS_SCRIPT], {
     cwd: KIT_ROOT,

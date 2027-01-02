@@ -66,8 +66,8 @@ function mapSecretHitToDecision(hit) {
   }
   if (hit === 'protected-guard-config') {
     return {
-      decision: 'force_ask',
-      reason: '修改已生效的运行态插件或 local.env.json 配置需你点一次确认放行（无需关闭插件；开源源码仓不受此限制）。',
+      decision: 'ask',
+      reason: '修改已生效的运行态插件或 local.env.json 配置需你确认放行（可勾选本会话始终允许，无需关闭插件；开源源码仓不受此限制）。',
     };
   }
   return {

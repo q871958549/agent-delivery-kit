@@ -705,14 +705,14 @@ test('v1.5.0 red-team hardening: guard-secrets lexer, fail-closed, redaction, ta
   assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit-extra/hooks/guard-secrets.cjs', 'edit_file'), null);
   assert.equal(evaluateFileAccess('/home/user/.gemini/config/plugins/antigravity-kit/../custom-plugin/a.js', 'edit_file'), null);
 
-  // Tiered decisions: force_ask for runtime config/plugin, deny for real secrets
+  // Tiered decisions: session-rememberable ask for runtime config/plugin, deny for real secrets
   assert.equal(
     handleHookEvent(JSON.stringify({ toolCall: { name: 'edit_file', args: { Path: '/home/user/.gemini/config/plugins/antigravity-kit/hooks/guard-secrets.cjs' } } }), false).decision,
-    'force_ask'
+    'ask'
   );
   assert.equal(
     handleHookEvent(JSON.stringify({ toolCall: { name: 'run_command', args: { CommandLine: 'rm ~/.config/antigravity-kit/local.env.json' } } }), false).decision,
-    'force_ask'
+    'ask'
   );
   assert.equal(
     handleHookEvent(JSON.stringify({ toolCall: { name: 'read_file', args: { Path: '/repo/.env.local' } } }), false).decision,
