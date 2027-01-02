@@ -2,6 +2,12 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.3] - 2027-01-02
+
+### Added
+- **Skill Index Budget Guards (`SK003` & `SK004`, PR #11+)**: Added `SK003` warning when an individual `SKILL.md` frontmatter description exceeds `1,200 B` and `SK004` warning when aggregate non-placeholder skill descriptions in a skills root exceed `16 KiB` (both customizable via options and surfaced in `agy-lint` hints).
+- **Trajectory `sameTargetChurn` Separation (`scripts/antigravity-trajectory.mjs`)**: Classified consecutive successful `edit_file`/`write_file` iterations on the same target file (`>= 3`) under `sameTargetChurn` rather than conflating them with failure-backed `retrySpirals`.
+
 ## [1.5.2] - 2027-01-01
 
 ### Added

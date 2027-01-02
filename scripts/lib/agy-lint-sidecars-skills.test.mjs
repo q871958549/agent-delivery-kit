@@ -8,6 +8,7 @@ import {
   DEFAULT_SKILL_MAX_BYTES,
   DEFAULT_SKILL_MAX_DESC_BYTES,
   DEFAULT_SKILL_MAX_LINES,
+  DEFAULT_SKILLS_TOTAL_INDEX_BYTES,
   lintSidecarsAndSkills,
   RULES,
   VALID_RESTART_POLICIES,
@@ -71,11 +72,12 @@ function makeValidSkill(bodyLines = 10, description = 'Use this skill when audit
   return `---\nname: release-audit\ndescription: ${description}\n---\n\n${body}\n`
 }
 
-test('exports rule metadata and defaults for SC001-SC003 and SK001-SK003', () => {
+test('exports rule metadata and defaults for SC001-SC003 and SK001-SK004', () => {
   assert.deepEqual(VALID_RESTART_POLICIES, ['always', 'on-failure', 'never'])
   assert.equal(DEFAULT_SKILL_MAX_LINES, 200)
   assert.equal(DEFAULT_SKILL_MAX_BYTES, 18 * 1024)
   assert.equal(DEFAULT_SKILL_MAX_DESC_BYTES, 1200)
+  assert.equal(DEFAULT_SKILLS_TOTAL_INDEX_BYTES, 16 * 1024)
   for (const [id, severity] of [
     ['SC001', 'error'],
     ['SC002', 'error'],
@@ -83,6 +85,7 @@ test('exports rule metadata and defaults for SC001-SC003 and SK001-SK003', () =>
     ['SK001', 'error'],
     ['SK002', 'warn'],
     ['SK003', 'warn'],
+    ['SK004', 'warn'],
   ]) {
     assert.equal(RULES[id].id, id)
     assert.equal(RULES[id].severity, severity)
@@ -379,6 +382,25 @@ test('SK003 warns on verbose skill descriptions exceeding index budget and respe
     const customReport = lintSidecarsAndSkills(dir, { maxSkillDescBytes: 2000 })
     assert.equal(customReport.ok, true)
     assert.equal(customReport.counts.warn, 0)
+  })
+})
+
+test('SK004 warns when aggregate skill descriptions exceed total index budget', () => {
+  withTempDir((dir) => {
+    const desc = 'A'.repeat(600)
+    for (let i = 0; i < 4; i += 1) {
+      writeText(dir, `skills/s-${i}/SKILL.md`, makeValidSkill(5, desc))
+    }
+
+    const report = lintSidecarsAndSkills(dir, { maxTotalSkillDescBytes: 1800 })
+    assert.equal(report.ok, true)
+    assert.deepEqual(
+      report.findings.map((f) => [f.file, f.ruleId, f.severity]),
+      [['.', 'SK004', 'warn']],
+    )
+
+    const okReport = lintSidecarsAndSkills(dir, { maxTotalSkillDescBytes: 3000 })
+    assert.equal(okReport.counts.warn, 0)
   })
 })
 

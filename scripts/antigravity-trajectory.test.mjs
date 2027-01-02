@@ -654,3 +654,38 @@ test('CLI supports --json, --strict exit codes, text formatting, and path redact
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('classifies successful iterative edits on one file as sameTargetChurn, not retrySpirals', async () => {
+  const base = Date.parse('2026-01-10T10:00:00.000Z')
+  const rows = []
+  let step = 0
+  for (let i = 0; i < 4; i += 1) {
+    rows.push(
+      JSON.stringify({
+        step_index: step++,
+        type: 'PLANNER_RESPONSE',
+        created_at: isoAt(base, i * 10),
+        model: 'model-a',
+        input_tokens: 1000,
+        cache_read_tokens: 8000,
+        output_tokens: 100,
+        tool_calls: [{ name: 'edit_file', args: { Path: '/work/app.mjs' } }],
+      }),
+    )
+    rows.push(
+      JSON.stringify({
+        step_index: step++,
+        type: 'TOOL_RESULT',
+        created_at: isoAt(base, i * 10 + 1),
+        tool_name: 'edit_file',
+        status: 'OK',
+        output: 'Made 1 replacement',
+      }),
+    )
+  }
+  const report = await analyzeTrajectoryStream(streamFromLines(rows))
+  assert.equal(report.retrySpirals.count, 0)
+  assert.equal(report.sameTargetChurn.count, 1)
+  assert.equal(report.sameTargetChurn.items[0].count, 4)
+  assert.equal(report.sameTargetChurn.items[0].toolName, 'edit_file')
+})

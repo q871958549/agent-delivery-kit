@@ -787,6 +787,11 @@ function finalizeReport(state, meta) {
     items: state.retrySpirals.items,
   }
 
+  const sameTargetChurn = {
+    count: state.sameTargetChurn.totalCount,
+    items: state.sameTargetChurn.items,
+  }
+
   const summary = {
     totalLines: state.totalLines,
     parsedSteps: state.parsedSteps,
@@ -855,6 +860,7 @@ function finalizeReport(state, meta) {
     modelBreakdown,
     attribution,
     retrySpirals,
+    sameTargetChurn,
     topTokenSpikes: state.topSpikes,
     malformedSamples: state.malformedSamples,
     compactionEvents: state.compactions.samples,
@@ -944,6 +950,8 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
     pendingBaselineWatchers: [],
     retrySpirals: { totalCount: 0, maxStreak: 0, totalFailureEvents: 0, estimatedTokensBurned: 0, items: [] },
     activeSpiral: null,
+    sameTargetChurn: { totalCount: 0, items: [] },
+    activeEditStreak: null,
     topSpikes: [],
     noiseHits: new Map(),
   }
@@ -969,6 +977,22 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
           estimatedTokensBurned: sp.tokensBurned,
         })
       }
+    }
+  }
+
+  function flushActiveEditStreak() {
+    const es = state.activeEditStreak
+    state.activeEditStreak = null
+    if (!es || es.count < 3) return
+    state.sameTargetChurn.totalCount += 1
+    if (state.sameTargetChurn.items.length < maxSamples) {
+      state.sameTargetChurn.items.push({
+        startStep: es.startStep,
+        endStep: es.endStep,
+        count: es.count,
+        toolName: es.toolName,
+        target: es.target,
+      })
     }
   }
 
@@ -1326,10 +1350,15 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
       }
 
       // Extract tool calls: Dimension ③ (post-compaction duplicate reads) & retry-spiral correlation
-      if (toolCalls.length > 0) {
+      if (toolCalls.length > 0 && !toolOutputFlag) {
         for (const call of toolCalls) {
           const sig = extractCommandSignature(call)
-          state.pendingToolQueue.push({ name: call.name, signature: sig, stepIndex })
+          const rawEditTarget =
+            call.name === 'edit_file' || call.name === 'write_file'
+              ? String(call.args?.Path ?? call.args?.path ?? call.args?.file_path ?? call.args?.TargetFile ?? '').trim()
+              : ''
+          const editTarget = rawEditTarget ? sanitizePathForDisplay(rawEditTarget) : ''
+          state.pendingToolQueue.push({ name: call.name, signature: sig, editTarget, stepIndex })
           if (state.pendingToolQueue.length > 64) state.pendingToolQueue.shift()
 
           const readInfo = extractFileReadFromCall(call)
@@ -1406,6 +1435,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
       // Reset retry spiral on explicit new user input turn
       if (type === 'USER_INPUT') {
         flushActiveSpiral()
+        flushActiveEditStreak()
       }
 
       // Tool output inspection: Dimension ④ (>=20KB large output) + retry spirals
@@ -1476,6 +1506,7 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
         // Failure & retry-spiral detection
         const failure = detectToolFailure(rec, previewText)
         if (failure.failed) {
+          flushActiveEditStreak()
           state.retrySpirals.totalFailureEvents += 1
           if (state.activeSpiral) {
             state.activeSpiral.count += 1
@@ -1493,6 +1524,23 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
           }
         } else {
           flushActiveSpiral()
+          if (pairedTool.editTarget) {
+            if (state.activeEditStreak && state.activeEditStreak.target === pairedTool.editTarget) {
+              state.activeEditStreak.count += 1
+              state.activeEditStreak.endStep = stepIndex
+            } else {
+              flushActiveEditStreak()
+              state.activeEditStreak = {
+                startStep: stepIndex,
+                endStep: stepIndex,
+                count: 1,
+                toolName: pairedTool.name,
+                target: pairedTool.editTarget,
+              }
+            }
+          } else {
+            flushActiveEditStreak()
+          }
         }
       } else if (!isCacheable && !explicitComp) {
         // Track oversized non-tool records separately so they don't pollute tool-output stats
@@ -1506,8 +1554,9 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
     rl.close()
   }
 
-  // Flush trailing active spiral and partial baseline windows at EOF
+  // Flush trailing active spiral, edit streak, and partial baseline windows at EOF
   flushActiveSpiral()
+  flushActiveEditStreak()
   for (const w of state.pendingBaselineWatchers) {
     if (!w.triggered && w.stepsAfter > 0) {
       state.baselineWindows.completed += 1
