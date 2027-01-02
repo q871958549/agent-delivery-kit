@@ -38,10 +38,11 @@ function initGitRepo(dir) {
   execFileSync('git', ['commit', '-q', '-m', 'chore: init'], { cwd: dir })
 }
 
-function runHook(scriptPath, payload) {
+function runHook(scriptPath, payload, extraEnv = {}) {
   const res = spawnSync(process.execPath, [scriptPath], {
     input: JSON.stringify(payload),
     encoding: 'utf8',
+    env: { ...process.env, ...extraEnv },
   })
   assert.equal(res.status, 0, `hook failed (${scriptPath}): ${res.stderr}`)
   return JSON.parse(res.stdout)
@@ -147,17 +148,29 @@ test('generated hook scripts honor protojson camelCase contracts at runtime', ()
     const preTool = path.join(dir, '.agents', 'hooks', 'pre-tool-slim.mjs')
     const stopGate = path.join(dir, '.agents', 'hooks', 'stop-verify-gate.mjs')
 
-    // PreInvocation: invocationNum === 0 emits zero-token canary.
-    const inv0 = runHook(preInv, {
+    // PreInvocation: invocationNum === 0 stays banner-free by default; opt-in env emits zero-token canary.
+    const inv0Default = runHook(preInv, {
       hookEventName: 'PreInvocation',
       conversationId: 'conv-1',
       invocationNum: 0,
       initialNumSteps: 1,
       artifactDirectoryPath: artDir,
     })
-    assert.deepEqual(Object.keys(inv0), ['injectSteps'])
-    assert.equal(inv0.injectSteps[0].systemMessage.systemMessage, '')
-    assert.ok(inv0.injectSteps[0].systemMessage.metadata.user_markdown)
+    assert.deepEqual(inv0Default, {})
+    const inv0OptIn = runHook(
+      preInv,
+      {
+        hookEventName: 'PreInvocation',
+        conversationId: 'conv-1',
+        invocationNum: 0,
+        initialNumSteps: 1,
+        artifactDirectoryPath: artDir,
+      },
+      { AGY_HOOK_ENABLE_USER_MARKDOWN: '1' }
+    )
+    assert.deepEqual(Object.keys(inv0OptIn), ['injectSteps'])
+    assert.equal(inv0OptIn.injectSteps[0].systemMessage.systemMessage, '')
+    assert.ok(inv0OptIn.injectSteps[0].systemMessage.metadata.user_markdown)
 
     // PreInvocation: invocationNum > 0 below threshold emits {}.
     const inv1 = runHook(preInv, {

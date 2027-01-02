@@ -112,7 +112,7 @@ const [efMod, infraMod, preAckMod, batchTrainMod, budgetMod, hygieneMod, ignoreM
 
 export const SERVER_INFO = {
   name: 'agent-delivery-mcp',
-  version: '1.5.4',
+  version: '1.5.5',
 }
 
 export const PROTOCOL_VERSION = '2024-11-05'

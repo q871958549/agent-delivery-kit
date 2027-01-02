@@ -369,15 +369,17 @@ function main() {
     const input = readEvent()
     const invocationNum = Number(input.invocationNum ?? -1)
     if (invocationNum === 0) {
-      output = {
-        injectSteps: [
-          {
-            systemMessage: {
-              systemMessage: '',
-              metadata: { user_markdown: '_Workspace guardrails active (progressive mode)._' },
+      if (process.env.AGY_HOOK_ENABLE_USER_MARKDOWN === '1') {
+        output = {
+          injectSteps: [
+            {
+              systemMessage: {
+                systemMessage: '',
+                metadata: { user_markdown: '_Workspace guardrails active (progressive mode)._' },
+              },
             },
-          },
-        ],
+          ],
+        }
       }
     } else {
       const steps = Number(input.initialNumSteps ?? 0)
