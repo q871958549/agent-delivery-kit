@@ -6,14 +6,16 @@
  *   - 自动化/子代理会话立即放行；
  *   - 支持 read_file 与 grep_search / find_by_name / list_dir 滑窗防膨胀；
  *   - 上下文 >= 90k（8 次 / 120s）或 >= 150k（6 次 / 120s，elevated/critical 水位收紧至 elevatedReadThreshold）连续读文件，
- *     或步深 >= 800（且上下文 >= 60k）时 4 次读/搜索，或 >= 100k 时整篇读取 >40KB 大文件：
- *     触发一次劝导式 deny 并立即刷新 10 分钟冷却、清空对应计数，确保重试同一调用时 100% 放行。
+ *     或步深 >= 800（且上下文 >= 60k）时 4 次读，或 >= 100k 时整篇读取 >40KB 大文件：
+ *     采用零额外轮次的 `PreToolUse.overwrite` 静默裁剪行距（高水位/高步深 140 行，常规 200 行）并刷新 10 分钟冷却，
+ *     彻底消除“硬 deny 迫使模型重发一轮白烧 150K+ 上下文”的反向耗能，重试同一调用时 100% 原样放行。
  *   - 100% fail-open。
  */
 const fs = require('node:fs');
 const path = require('node:path');
 const { inspectTranscriptTail, isAutomatedSession } = require('./habit-coach.cjs');
 const {
+  expandHome,
   extractToolCall,
   isHookDisabled,
   isPlainObject,
@@ -40,6 +42,107 @@ const AUTO_CLIP_DEFAULT_LINES = 200;
 const AUTO_CLIP_TIGHT_LINES = 140;
 const NUDGE_COOLDOWN_MS = 10 * 60 * 1000;
 const MAX_TRACKED_CONVS = 40;
+const DEFAULT_READ_AUTOBOUND_BYTES = 32 * 1024;
+const DEFAULT_READ_AUTOBOUND_ENDLINE = 250;
+const READ_RANGE_KEYS = Object.freeze([
+  'StartLine',
+  'EndLine',
+  'ByteOffset',
+  'start_line',
+  'end_line',
+  'offset',
+  'limit',
+]);
+const TEXT_READ_EXTS = new Set([
+  '.py',
+  '.rs',
+  '.ts',
+  '.tsx',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.cs',
+  '.go',
+  '.java',
+  '.c',
+  '.cpp',
+  '.h',
+  '.hpp',
+  '.md',
+  '.json',
+  '.jsonl',
+  '.log',
+  '.txt',
+  '.toml',
+  '.yaml',
+  '.yml',
+  '.sh',
+  '.bash',
+  '.fish',
+  '.ps1',
+  '.psm1',
+  '.css',
+  '.scss',
+  '.html',
+  '.xml',
+  '.sql',
+  '.ini',
+  '.cfg',
+  '.conf',
+]);
+
+function resolveReadTargetPath(args, event) {
+  const rawPath = String(
+    (args && (args.Path || args.path || args.file_path || args.filePath || args.AbsolutePath)) || ''
+  ).trim();
+  if (!rawPath) return '';
+  const expanded = expandHome(rawPath);
+  const baseCwd = String(
+    (event && (event.cwd || (Array.isArray(event.workspacePaths) ? event.workspacePaths[0] : ''))) || ''
+  ).trim();
+  return expanded && !path.isAbsolute(expanded) && baseCwd ? path.resolve(baseCwd, expanded) : expanded;
+}
+
+function maybeBuildReadAutoBound(args, event, cfg) {
+  if (String(process.env.AGY_READ_AUTOBOUND || '1').trim() === '0') return null;
+  const autoCfg = cfg && isPlainObject(cfg.readAutoBound) ? cfg.readAutoBound : null;
+  if (autoCfg && autoCfg.enabled === false) return null;
+  if (!isPlainObject(args)) return null;
+  for (const key of READ_RANGE_KEYS) {
+    const val = args[key];
+    if (val !== undefined && val !== null && val !== '') {
+      return null;
+    }
+  }
+  const targetPath = resolveReadTargetPath(args, event);
+  if (!targetPath) return null;
+  try {
+    if (!fs.existsSync(targetPath)) return null;
+    const st = fs.statSync(targetPath);
+    if (!st || !st.isFile()) return null;
+    const ext = path.extname(targetPath).toLowerCase();
+    const parentName = path.basename(path.dirname(targetPath)).toLowerCase();
+    const eligible = TEXT_READ_EXTS.has(ext) || (!ext && (parentName === 'scripts' || parentName === 'bin'));
+    if (!eligible) return null;
+
+    const envBytes = Number(process.env.AGY_READ_AUTOBOUND_BYTES);
+    const maxBytes =
+      Number.isFinite(envBytes) && envBytes > 0
+        ? Math.floor(envBytes)
+        : parsePositiveThreshold(autoCfg && autoCfg.maxBytes, DEFAULT_READ_AUTOBOUND_BYTES);
+    const envEnd = Number(process.env.AGY_READ_AUTOBOUND_ENDLINE);
+    const endLine =
+      Number.isFinite(envEnd) && envEnd > 0
+        ? Math.floor(envEnd)
+        : parsePositiveThreshold(autoCfg && autoCfg.endLine, DEFAULT_READ_AUTOBOUND_ENDLINE);
+    if (st.size > maxBytes) {
+      return { StartLine: 1, EndLine: endLine };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 function readJsonSafe(filePath) {
   try {
@@ -115,7 +218,8 @@ function evaluateReadFloodGuard(event, options = {}) {
     const isHighStepDepth = latestStepIdx >= HIGH_STEP_DEPTH_THRESHOLD && activeTokens >= HIGH_STEP_ACTIVE_TOKENS;
 
     if (isReadTool && activeTokens < mediumTokens && !isHighStepDepth) {
-      return { decision: 'allow' };
+      const autoBound = maybeBuildReadAutoBound(tc.args || {}, event, cfg);
+      return autoBound ? { decision: 'allow', overwrite: autoBound } : { decision: 'allow' };
     }
     if (isSearchTool && activeTokens < SEARCH_WATERMARK_TOKENS && !isHighStepDepth) {
       return { decision: 'allow' };
@@ -209,15 +313,9 @@ function evaluateReadFloodGuard(event, options = {}) {
     };
     const startLine = parseLineInt(args.StartLine);
     const endLine = parseLineInt(args.EndLine);
-    const isBoundedRange = startLine !== null && endLine !== null && endLine >= startLine;
-    const rawTargetPath = String(args.Path || args.path || '').trim();
-    const baseCwd = String(
-      event.cwd || (Array.isArray(event.workspacePaths) ? event.workspacePaths[0] : '') || ''
-    ).trim();
-    const targetPath =
-      rawTargetPath && !path.isAbsolute(rawTargetPath) && baseCwd
-        ? path.resolve(baseCwd, rawTargetPath)
-        : rawTargetPath;
+    const autoBound = maybeBuildReadAutoBound(args, event, cfg);
+    const isBoundedRange = (startLine !== null && endLine !== null && endLine >= startLine) || Boolean(autoBound);
+    const targetPath = resolveReadTargetPath(args, event);
     let hugeFileBytes = 0;
     if (activeTokens >= hugeTokens && !isBoundedRange && targetPath) {
       try {
@@ -287,7 +385,7 @@ function evaluateReadFloodGuard(event, options = {}) {
       updatedMs: nowMs,
     };
     writeStateSafe(statePath, state);
-    return { decision: 'allow' };
+    return autoBound ? { decision: 'allow', overwrite: autoBound } : { decision: 'allow' };
   } catch {
     return { decision: 'allow' };
   }
@@ -307,7 +405,11 @@ if (require.main === module) {
 
 module.exports = {
   evaluateReadFloodGuard,
+  maybeBuildReadAutoBound,
   readWatermarkLevel,
+  DEFAULT_READ_AUTOBOUND_BYTES,
+  DEFAULT_READ_AUTOBOUND_ENDLINE,
+  TEXT_READ_EXTS,
   READ_THRESHOLD,
   ELEVATED_READ_THRESHOLD,
   HIGH_STEP_READ_THRESHOLD,
@@ -319,6 +421,8 @@ module.exports = {
   HIGH_STEP_ACTIVE_TOKENS,
   READ_TOOLS,
   SEARCH_TOOLS,
+  AUTO_CLIP_DEFAULT_LINES,
+  AUTO_CLIP_TIGHT_LINES,
   WINDOW_MS,
   NUDGE_COOLDOWN_MS,
 };

@@ -2,6 +2,17 @@
 
 All notable releases of **agent-delivery-kit** are documented in this file.
 
+## [1.5.4] - 2027-01-02
+
+### Added
+- **Portable Large-Text `read_file` Auto-Bounding (`packages/antigravity-kit/hooks/pre-read-flood-guard.cjs`)**: Automatically bounds completely unbounded `read_file` calls (`StartLine`/`EndLine`/`ByteOffset` omitted) on eligible source/log/config text files `> 32 KiB` via `PreToolUse.overwrite` (`{ StartLine: 1, EndLine: 250 }`), preventing 40K+ single-step context spikes across Windows, macOS, and Linux (configurable via `readAutoBound` or `AGY_READ_AUTOBOUND`).
+- **Expanded `make test/check/build` Command Auto-Slimming (`packages/antigravity-kit/hooks/pre-command-bloat-guard.cjs`)**: Added `make test`, `make check`, and `make build` to unbounded dump detection and `slim-run.cjs` auto-wrapping when `commandSlimming.enabled` is true.
+
+### Fixed
+- **Swarm Tier-Alias Sanitization & Silent Read-Burst Auto-Clip (PR #15)**: Stopped injecting invalid `model: "flash"` tier aliases into `swarm(action="add")` in `pre-subagent-model-guard.cjs`, and replaced high-watermark `read_file` burst `deny` bounces with zero-extra-turn `PreToolUse.overwrite` line clipping (`140`/`200` lines).
+- **Trajectory `CHECKPOINT` Cumulative Rollup Exclusion (PR #13)**: Excluded cumulative `CHECKPOINT` / `COMPACTION` / `SUMMARY` rollup records from per-turn active context peaks and spike statistics in `scripts/antigravity-trajectory.mjs`.
+- **Session-Rememberable `ask` for Runtime Plugin Config Guard (PR #14)**: Switched `protected-guard-config` decisions in `packages/antigravity-kit/hooks/guard-secrets.cjs` from hard `deny` to session-rememberable `ask` while keeping real credential/secret matches strictly `deny`.
+
 ## [1.5.3] - 2027-01-02
 
 ### Added

@@ -58,6 +58,11 @@ const DEFAULT_CONFIG = Object.freeze({
     maxLines: 80,
     maxBytes: 6144,
   }),
+  readAutoBound: Object.freeze({
+    enabled: true,
+    maxBytes: 32768,
+    endLine: 250,
+  }),
   verifyCommandHint: '',
 });
 
@@ -294,6 +299,25 @@ function deepMergeConfig(base, override) {
           Number.isFinite(Number(rawSlim.maxBytes)) && Number(rawSlim.maxBytes) > 0
             ? Math.floor(Number(rawSlim.maxBytes))
             : base.commandSlimming.maxBytes,
+      };
+    })(),
+    readAutoBound: (() => {
+      const rawAuto =
+        override && override.readAutoBound && typeof override.readAutoBound === 'object'
+          ? override.readAutoBound
+          : {};
+      return {
+        enabled: Boolean(
+          Object.prototype.hasOwnProperty.call(rawAuto, 'enabled') ? rawAuto.enabled : base.readAutoBound.enabled
+        ),
+        maxBytes:
+          Number.isFinite(Number(rawAuto.maxBytes)) && Number(rawAuto.maxBytes) > 0
+            ? Math.floor(Number(rawAuto.maxBytes))
+            : base.readAutoBound.maxBytes,
+        endLine:
+          Number.isFinite(Number(rawAuto.endLine)) && Number(rawAuto.endLine) > 0
+            ? Math.floor(Number(rawAuto.endLine))
+            : base.readAutoBound.endLine,
       };
     })(),
     verifyCommandHint: String(
