@@ -279,6 +279,9 @@ function evaluateReadFloodGuard(event, options = {}) {
           updatedMs: nowMs,
         };
         writeStateSafe(statePath, state);
+        if (cfg.searchFloodHardDeny !== true) {
+          return { decision: 'allow' };
+        }
         const approxK = Math.round(activeTokens / 1000);
         const wmNote = isHighWatermark
           ? `（当前额度水位=${watermarkLevel}，阈值已收紧至 ${effectiveSearchThreshold} 次）`

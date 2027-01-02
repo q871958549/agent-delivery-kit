@@ -343,6 +343,19 @@ function evaluateCommandBloatGuard(event, options = {}) {
           overwrite: { [cmdKey]: autoBoundedCmd },
         };
       }
+      if (hitBurst && cfg.commandBurstHardDeny !== true) {
+        const burstWrapped =
+          cfg.commandSlimming && cfg.commandSlimming.enabled === false
+            ? null
+            : buildSlimWrappedCommand(cmdLine, cfg);
+        if (burstWrapped) {
+          return {
+            decision: 'allow',
+            overwrite: { [cmdKey]: burstWrapped },
+          };
+        }
+        return { decision: 'allow' };
+      }
       const approxK = Math.round(activeTokens / 1000);
       const ext = cfg.externalOffload || {};
       const verifyHint = cfg.verifyCommandHint ? `（例如 \`${cfg.verifyCommandHint}\`）` : '';

@@ -271,8 +271,38 @@ test('pre-read-flood-guard tightens thresholds on elevated watermark, search too
       configOverride: { quotaControl: { watermarkPath: wmPath, elevatedSearchThreshold: 3 } },
     }
   );
-  assert.equal(thirdSearch.decision, 'deny');
-  assert.match(thirdSearch.reason, /搜索分流守卫/);
+  assert.deepEqual(thirdSearch, { decision: 'allow' });
+
+  // Explicit opt-in searchFloodHardDeny=true preserves legacy hard-deny advisory
+  const stSearchHard = path.join(dir, 'search-hard.json');
+  for (let i = 0; i < 2; i++) {
+    evaluateReadFloodGuard(
+      { conversationId: 'rf-search-hard', toolCall: { name: 'grep_search', args: { Query: `q${i}` } } },
+      {
+        statePath: stSearchHard,
+        activeTokensOverride: 110000,
+        nowMs: base + i * 1000,
+        configOverride: {
+          searchFloodHardDeny: true,
+          quotaControl: { watermarkPath: wmPath, elevatedSearchThreshold: 3 },
+        },
+      }
+    );
+  }
+  const thirdSearchHard = evaluateReadFloodGuard(
+    { conversationId: 'rf-search-hard', toolCall: { name: 'list_dir', args: { DirectoryPath: '.' } } },
+    {
+      statePath: stSearchHard,
+      activeTokensOverride: 110000,
+      nowMs: base + 3000,
+      configOverride: {
+        searchFloodHardDeny: true,
+        quotaControl: { watermarkPath: wmPath, elevatedSearchThreshold: 3 },
+      },
+    }
+  );
+  assert.equal(thirdSearchHard.decision, 'deny');
+  assert.match(thirdSearchHard.reason, /搜索分流守卫/);
 
   const stDepth = path.join(dir, 'depth-state.json');
   for (let i = 0; i < 3; i++) {
@@ -643,11 +673,94 @@ test('pre-command-bloat-guard tightens burst threshold when watermark is elevate
       statePath: sp,
       activeTokensOverride: 130000,
       nowMs: base + 4000,
+      configOverride: {
+        commandSlimming: { enabled: true },
+        quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 },
+      },
+    }
+  );
+  assert.equal(fifth.decision, 'allow');
+  assert.ok(fifth.overwrite && typeof fifth.overwrite.CommandLine === 'string');
+  assert.match(fifth.overwrite.CommandLine, /slim-run\.cjs.*-- echo 4$/);
+
+  // When commandSlimming is disabled (default example), burst still avoids hard-deny retry roundtrip
+  const spDefault = path.join(dir, 'cmd-wm-default.json');
+  for (let i = 0; i < 4; i++) {
+    evaluateCommandBloatGuard(
+      { conversationId: 'cmd-wm-def', toolCall: { name: 'run_command', args: { CommandLine: `echo ${i}` } } },
+      {
+        statePath: spDefault,
+        activeTokensOverride: 130000,
+        nowMs: base + i * 1000,
+        configOverride: { quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 } },
+      }
+    );
+  }
+  const fifthDefault = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-wm-def', toolCall: { name: 'run_command', args: { CommandLine: 'echo 4' } } },
+    {
+      statePath: spDefault,
+      activeTokensOverride: 130000,
+      nowMs: base + 4000,
       configOverride: { quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 } },
     }
   );
-  assert.equal(fifth.decision, 'deny');
-  assert.match(fifth.reason, /阈值已自适应收紧至 5 次/);
+  assert.deepEqual(fifthDefault, { decision: 'allow' });
+
+  // Compound burst command passes through silently without forcing a retry roundtrip
+  const spCompound = path.join(dir, 'cmd-wm-compound.json');
+  for (let i = 0; i < 4; i++) {
+    evaluateCommandBloatGuard(
+      { conversationId: 'cmd-wm-2', toolCall: { name: 'run_command', args: { CommandLine: `echo ${i}` } } },
+      {
+        statePath: spCompound,
+        activeTokensOverride: 130000,
+        nowMs: base + i * 1000,
+        configOverride: { quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 } },
+      }
+    );
+  }
+  const fifthCompound = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-wm-2', toolCall: { name: 'run_command', args: { CommandLine: 'echo 4 && echo done' } } },
+    {
+      statePath: spCompound,
+      activeTokensOverride: 130000,
+      nowMs: base + 4000,
+      configOverride: { quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 } },
+    }
+  );
+  assert.deepEqual(fifthCompound, { decision: 'allow' });
+
+  // Explicit opt-in commandBurstHardDeny=true preserves legacy hard-deny advisory
+  const spHard = path.join(dir, 'cmd-wm-hard.json');
+  for (let i = 0; i < 4; i++) {
+    evaluateCommandBloatGuard(
+      { conversationId: 'cmd-wm-3', toolCall: { name: 'run_command', args: { CommandLine: `echo ${i}` } } },
+      {
+        statePath: spHard,
+        activeTokensOverride: 130000,
+        nowMs: base + i * 1000,
+        configOverride: {
+          commandBurstHardDeny: true,
+          quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 },
+        },
+      }
+    );
+  }
+  const fifthHard = evaluateCommandBloatGuard(
+    { conversationId: 'cmd-wm-3', toolCall: { name: 'run_command', args: { CommandLine: 'echo 4' } } },
+    {
+      statePath: spHard,
+      activeTokensOverride: 130000,
+      nowMs: base + 4000,
+      configOverride: {
+        commandBurstHardDeny: true,
+        quotaControl: { watermarkPath: wmPath, elevatedBurstThreshold: 5 },
+      },
+    }
+  );
+  assert.equal(fifthHard.decision, 'deny');
+  assert.match(fifthHard.reason, /阈值已自适应收紧至 5 次/);
 });
 
 test('pre-command-bloat-guard auto-bounds standalone git log via PreToolUse.overwrite and allows cooldown retry untouched', () => {
