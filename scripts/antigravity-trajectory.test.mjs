@@ -689,3 +689,41 @@ test('classifies successful iterative edits on one file as sameTargetChurn, not 
   assert.equal(report.sameTargetChurn.items[0].count, 4)
   assert.equal(report.sameTargetChurn.items[0].toolName, 'edit_file')
 })
+
+test('skips CHECKPOINT cumulative rollup tokens when computing turn context and spikes', async () => {
+  const base = Date.parse('2026-01-10T10:00:00.000Z')
+  const rows = [
+    JSON.stringify({
+      step_index: 0,
+      type: 'PLANNER_RESPONSE',
+      created_at: isoAt(base, 0),
+      model: 'model-a',
+      input_tokens: 2000,
+      cache_read_tokens: 38000,
+      output_tokens: 200,
+    }),
+    JSON.stringify({
+      step_index: 1,
+      type: 'CHECKPOINT',
+      created_at: isoAt(base, 10),
+      input_tokens: 13167,
+      cache_read_tokens: 1530453,
+      output_tokens: 11402,
+      content: 'Compaction rollup',
+    }),
+    JSON.stringify({
+      step_index: 2,
+      type: 'PLANNER_RESPONSE',
+      created_at: isoAt(base, 20),
+      model: 'model-a',
+      input_tokens: 1500,
+      cache_read_tokens: 28500,
+      output_tokens: 150,
+    }),
+  ]
+  const report = await analyzeTrajectoryStream(streamFromLines(rows))
+  assert.equal(report.summary.compactionCount, 1)
+  assert.equal(report.summary.cacheableSteps, 2)
+  assert.equal(report.summary.totalPromptTokens, 70000)
+  assert.ok(report.topTokenSpikes.every((s) => s.totalPromptTokens <= 40000))
+})

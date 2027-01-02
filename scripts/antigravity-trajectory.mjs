@@ -1164,12 +1164,13 @@ export async function analyzeTrajectoryStream(readableStream, options = {}) {
         registerCompaction(stepIndex, createdAt, 'explicit', previewText || type)
       }
 
-      // Handle cacheable / LLM turns
+      // Handle cacheable / LLM turns (never treat explicit CHECKPOINT / compaction rollups as single turns)
       const isCacheable =
-        tok.totalPromptTokens > 0 ||
-        tok.outputTokens > 0 ||
-        CACHEABLE_TYPES.has(type) ||
-        (Boolean(model) && !explicitComp && !toolOutputFlag)
+        !explicitComp &&
+        (tok.totalPromptTokens > 0 ||
+          tok.outputTokens > 0 ||
+          CACHEABLE_TYPES.has(type) ||
+          (Boolean(model) && !toolOutputFlag))
 
       let stepLikelyCause = 'steady_prefix'
       let stepCacheHitPct = null
